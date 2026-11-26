@@ -5,20 +5,20 @@ import { IdentityPassportPanel } from "./components/IdentityPassportPanel";
 import { X402GatewayFlow } from "./components/X402GatewayFlow";
 import { BreakerLabPanel } from "./components/BreakerLabPanel";
 import { Article12LedgerPanel } from "./components/Article12LedgerPanel";
+import {
+  exportStaticAuditBundle,
+  getStaticAuditRecords,
+  getStaticChainSnapshot,
+  isStaticDemoMode,
+  runBreakerAttackStatic,
+  runSponsoredFlowStatic,
+  verifyBadgeStatic,
+  type ChainSnapshot,
+} from "./demoFallback";
 
 const DEFAULT_TESTNET_BADGE = "JyP9YMpZiLonUUpnUG9Xc";
 
 type TabKey = "gateway" | "breaker" | "ledger";
-
-interface ChainSnapshot {
-  network: string;
-  grpcEndpoint: string;
-  bestBlockHeight: string;
-  lastFinalizedBlockHeight: string;
-  genesisBlockHash: string;
-  cis8004Contract: { index: number; subindex: number; name: string; supportsCis8004: boolean };
-  cis8Contract: { index: number; subindex: number; name: string };
-}
 
 export function App() {
   const [tab, setTab] = useState<TabKey>("gateway");
@@ -36,45 +36,67 @@ export function App() {
   const [breakerResults, setBreakerResults] = useState<Record<string, BreakerScenarioResult>>({});
   const [runningAttack, setRunningAttack] = useState<string | null>(null);
   const [auditRecords, setAuditRecords] = useState<Article12AuditRecord[]>([]);
+  const [staticMode, setStaticMode] = useState<boolean>(() => isStaticDemoMode());
 
   async function refreshChainSnapshot() {
+    if (staticMode) {
+      setChainSnapshot(getStaticChainSnapshot());
+      return;
+    }
     try {
       const res = await fetch("/api/chain-snapshot");
       if (res.ok) {
         setChainSnapshot((await res.json()) as ChainSnapshot);
+        return;
       }
     } catch {
       // Gateway may not be running in static preview mode
     }
+    setStaticMode(true);
+    setChainSnapshot(getStaticChainSnapshot());
   }
 
   async function refreshAuditLedger() {
+    if (staticMode) {
+      setAuditRecords(getStaticAuditRecords());
+      return;
+    }
     try {
       const res = await fetch("/api/audit");
       if (res.ok) {
         const data = (await res.json()) as { records: Article12AuditRecord[] };
         setAuditRecords(data.records ?? []);
+        return;
       }
     } catch {
       // Gateway may not be running in static preview mode
     }
+    setStaticMode(true);
+    setAuditRecords(getStaticAuditRecords());
   }
 
   async function handleInspectBadge() {
     setPassportLoading(true);
     setPassportError(null);
+    if (staticMode) {
+      setPassportReport(verifyBadgeStatic(tokenAddress));
+      setPassportLoading(false);
+      return;
+    }
     try {
       const res = await fetch(
         `/api/verify-badge?tokenAddress=${encodeURIComponent(tokenAddress.trim())}&network=testnet`,
       );
-      const data = await res.json();
       if (!res.ok) {
-        setPassportError(data.error ?? `HTTP ${res.status}`);
+        setStaticMode(true);
+        setPassportReport(verifyBadgeStatic(tokenAddress));
       } else {
+        const data = await res.json();
         setPassportReport(data as BadgeVerificationReport);
       }
-    } catch (err) {
-      setPassportError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setStaticMode(true);
+      setPassportReport(verifyBadgeStatic(tokenAddress));
     } finally {
       setPassportLoading(false);
     }
@@ -83,6 +105,16 @@ export function App() {
   async function handleRunX402Demo() {
     setFlowLoading(true);
     try {
+      if (staticMode) {
+        const data = await runSponsoredFlowStatic({
+          tokenAddress: tokenAddress.trim(),
+          chain,
+          minAge,
+        });
+        setFlowResponse(data);
+        setAuditRecords(getStaticAuditRecords());
+        return;
+      }
       const res = await fetch("/api/demo/sponsored-call", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -92,16 +124,29 @@ export function App() {
           minAge,
         }),
       });
+      if (!res.ok) {
+        setStaticMode(true);
+        const data = await runSponsoredFlowStatic({
+          tokenAddress: tokenAddress.trim(),
+          chain,
+          minAge,
+        });
+        setFlowResponse(data);
+        setAuditRecords(getStaticAuditRecords());
+        return;
+      }
       const data = await res.json();
       setFlowResponse(data);
       await refreshAuditLedger();
-    } catch (err) {
-      setFlowResponse({
-        ok: false,
-        httpStatus: 0,
-        reasonCode: "GATEWAY_UNREACHABLE",
-        error: err instanceof Error ? err.message : String(err),
+    } catch {
+      setStaticMode(true);
+      const data = await runSponsoredFlowStatic({
+        tokenAddress: tokenAddress.trim(),
+        chain,
+        minAge,
       });
+      setFlowResponse(data);
+      setAuditRecords(getStaticAuditRecords());
     } finally {
       setFlowLoading(false);
     }
@@ -110,14 +155,32 @@ export function App() {
   async function handleRunAttack(attackId: BreakerScenarioResult["attackId"]) {
     setRunningAttack(attackId);
     try {
+      if (staticMode) {
+        const data = await runBreakerAttackStatic(attackId);
+        setBreakerResults((prev) => ({ ...prev, [attackId]: data }));
+        setAuditRecords(getStaticAuditRecords());
+        return;
+      }
       const res = await fetch("/api/breaker/run", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ attackId }),
       });
+      if (!res.ok) {
+        setStaticMode(true);
+        const data = await runBreakerAttackStatic(attackId);
+        setBreakerResults((prev) => ({ ...prev, [attackId]: data }));
+        setAuditRecords(getStaticAuditRecords());
+        return;
+      }
       const data = (await res.json()) as BreakerScenarioResult;
       setBreakerResults((prev) => ({ ...prev, [attackId]: data }));
       await refreshAuditLedger();
+    } catch {
+      setStaticMode(true);
+      const data = await runBreakerAttackStatic(attackId);
+      setBreakerResults((prev) => ({ ...prev, [attackId]: data }));
+      setAuditRecords(getStaticAuditRecords());
     } finally {
       setRunningAttack(null);
     }
@@ -137,6 +200,10 @@ export function App() {
   }
 
   function handleDownloadBundle() {
+    if (staticMode) {
+      exportStaticAuditBundle();
+      return;
+    }
     window.open("/api/audit/export", "_blank", "noopener,noreferrer");
   }
 

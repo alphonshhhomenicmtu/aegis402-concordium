@@ -4,6 +4,7 @@
 
 - **Project Name**: **Aegis402 — Cross-Chain Trusted Agent Firewall & Sponsored x402 Gateway**
 - **GitHub Repository**: https://github.com/alphonshhhomenicmtu/aegis402-concordium
+- **Live Interactive Demo (GitHub Pages)**: https://alphonshhhomenicmtu.github.io/aegis402-concordium/
 - **Track**: Concordium Trusted Agents Hackathon (3M CCD Prize Pool + 75M CCD Grants Track)
 - **Tagline**: Accountable CIS-8004 & CIS-8 Identity, Zero-PII Verify & Access ZKP, and Gas-Sponsored `@x402/concordium` Settlement for EVM & Solana AI Agents.
 - **License**: Apache-2.0

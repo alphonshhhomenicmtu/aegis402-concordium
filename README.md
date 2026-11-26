@@ -1,5 +1,7 @@
 # Aegis402 — Cross-Chain Trusted Agent Firewall & Sponsored x402 Gateway on Concordium
 
+**Live Interactive Console:** https://alphonshhhomenicmtu.github.io/aegis402-concordium/
+
 Built for the **Concordium Trusted Agents Hackathon (Encode Club)** on **Concordium Testnet (`ccd:4221332d34e1694168c2a0c0b3fd0f27`)**.
 
 Aegis402 upgrades existing Ethereum (`eip155:*`) and Solana (`solana:mainnet`) AI agents with an accountable **CIS-8004 (`<12802,0>`)** identity & **Verified by Concordium Badge**, cryptographically bound external keys via **CIS-8 (`<12801,0>`)**, privacy-preserving **Verify & Access** ZKP attribute checks (`IdStatementBuilder`), gas-sponsored **`@x402/concordium`** HTTP 402 settlement, and **EU AI Act Article 12** tamper-evident audit dossiers.
