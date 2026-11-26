@@ -6,6 +6,21 @@ export type Cis8KeyType = "secp256k1-compressed" | "secp256k1-uncompressed" | "e
 
 export type Cis8ProofScheme = "ethereum-personal-sign" | "solana-ed25519";
 
+/**
+ * Deterministic institutional rejection taxonomy across x402, ZK-ID, and circuit breakers.
+ */
+export type AegisErrorCode =
+  | "ERR_REPLAY"
+  | "ERR_EXPIRED"
+  | "ERR_JURISDICTION_BLOCKED"
+  | "ERR_UNDERAGE"
+  | "ERR_CAP_EXCEEDED"
+  | "ERR_INVALID_PROOF"
+  | "ERR_MALFORMED_HEADER"
+  | "ERR_PAYMENT_INVALID"
+  | "ERR_IDENTITY_UNVERIFIED"
+  | "ERR_PAYMENT_REQUIRED";
+
 export interface Cis8ExternalKey {
   namespace: string;
   key_type: Cis8KeyType;
@@ -66,11 +81,22 @@ export interface BadgeVerificationReport {
   checkedAtUtc: string;
 }
 
+export interface ZkpChallengeBinding {
+  sessionId?: string;
+  resourcePath?: string;
+  agentAddress?: string;
+  expectedHolderAccount?: string;
+}
+
 export interface ZkpChallengePolicy {
   challengeId: string;
   challengeHex: string;
   minAge: number;
   requireEuResidency: boolean;
+  allowedJurisdictions?: string[];
+  blockedJurisdictions?: string[];
+  bindingContext?: ZkpChallengeBinding;
+  contextHashHex?: string;
   issuedAtUtc: string;
   expiresAtUtc: string;
   statementJson: unknown[];
@@ -83,25 +109,39 @@ export interface ZkpPresentationSubmission {
   credentialId: string;
   provesMinAge: number;
   provesEuResidency: boolean;
+  countryOfResidence?: string;
+  nationality?: string;
+  sessionId?: string;
+  resourcePath?: string;
+  agentAddress?: string;
   network: ConcordiumNetworkId;
   issuerId: string;
   presentationDigestHex: string;
   signatureHex?: string;
+  signerPublicKeyHex?: string;
   mode: "wallet-zkp" | "deterministic-verifier-fixture";
 }
 
+export type ZkpReasonCode =
+  | "VERIFIED"
+  | "CHALLENGE_UNKNOWN"
+  | "CHALLENGE_EXPIRED"
+  | "CHALLENGE_REPLAYED"
+  | "CHALLENGE_MISMATCH"
+  | "MIN_AGE_NOT_MET"
+  | "EU_RESIDENCY_NOT_MET"
+  | "INVALID_HOLDER_ACCOUNT"
+  | "STATEMENT_INVALID"
+  | "ERR_JURISDICTION_BLOCKED"
+  | "ERR_REPLAY"
+  | "ERR_INVALID_PROOF"
+  | "ERR_UNDERAGE"
+  | "ERR_EXPIRED";
+
 export interface ZkpVerificationResult {
   valid: boolean;
-  reasonCode:
-    | "VERIFIED"
-    | "CHALLENGE_UNKNOWN"
-    | "CHALLENGE_EXPIRED"
-    | "CHALLENGE_REPLAYED"
-    | "CHALLENGE_MISMATCH"
-    | "MIN_AGE_NOT_MET"
-    | "EU_RESIDENCY_NOT_MET"
-    | "INVALID_HOLDER_ACCOUNT"
-    | "STATEMENT_INVALID";
+  reasonCode: ZkpReasonCode;
+  errorCode?: AegisErrorCode;
   detail: string;
   verifiedAtUtc: string;
   statementValid: boolean;
@@ -120,6 +160,7 @@ export interface X402SponsoredPaymentReceipt {
   transactionHash?: string;
   explorerUrl?: string;
   errorReason?: string;
+  errorCode?: AegisErrorCode;
   settledAtUtc: string;
 }
 
@@ -130,6 +171,7 @@ export interface Article12AuditRecord {
   timestampUtc: string;
   decision: "ALLOW" | "DENY";
   reasonCode: string;
+  errorCode?: AegisErrorCode;
   network: ConcordiumNetworkId;
   resourcePath: string;
   actionIntent: {
@@ -171,6 +213,7 @@ export interface BreakerScenarioResult {
   actualHttpStatus: number;
   expectedReasonCode: string;
   actualReasonCode: string;
+  errorCode?: AegisErrorCode;
   blocked: boolean;
   detail: string;
   auditRecordId: string;

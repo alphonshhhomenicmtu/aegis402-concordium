@@ -1,5 +1,5 @@
 {
-  "output": "/Users/mac/GENAI/agent-earn/concordium/trusted-agents/demo-video/aegis402-demo-1080p.mp4",
+  "output": "demo-video/aegis402-demo-1080p.mp4",
   "resolution": "1920x1080",
   "fps": 30,
   "totalFrames": 1170,

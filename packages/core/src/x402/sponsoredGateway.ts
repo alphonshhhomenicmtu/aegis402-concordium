@@ -2,8 +2,13 @@ import crypto from "node:crypto";
 import {
   AccountAddress,
   buildBasicAccountSigner,
+  Cbor,
+  CborAccountAddress,
   CcdAmount,
   SequenceNumber,
+  TokenAmount,
+  TokenId,
+  TokenOperationType,
   TransactionExpiry,
   type AccountInfo,
 } from "@concordium/web-sdk";
@@ -22,7 +27,11 @@ import { ExactConcordiumScheme as ConcordiumFacilitatorScheme } from "@x402/conc
 import { ExactConcordiumScheme as ConcordiumServerScheme } from "@x402/concordium/exact/server";
 import type { Network, PaymentPayload, PaymentRequirements } from "@x402/core/types";
 import { Article12AuditLedger, buildArticle12AuditRecord } from "../audit/article12.js";
-import { CONCORDIUM_BADGE_EXTENSION_URI, CONCORDIUM_NETWORKS, type ConcordiumNetworkId } from "../constants.js";
+import {
+  CONCORDIUM_BADGE_EXTENSION_URI,
+  CONCORDIUM_NETWORKS,
+  type ConcordiumNetworkId,
+} from "../constants.js";
 import {
   buildLocalCis8CanonicalBytesHex,
   createEvmAgentIdentity,
@@ -34,6 +43,7 @@ import {
 } from "../crypto/crossChainKeys.js";
 import { ConcordiumRegistryClient, type RawAgentRecord } from "../registry/mcpClient.js";
 import type {
+  AegisErrorCode,
   Article12AuditRecord,
   BadgeVerificationReport,
   BreakerAttackId,
@@ -41,9 +51,32 @@ import type {
   Cis8KeyBindingProof,
   ExternalChainKind,
   X402SponsoredPaymentReceipt,
+  ZkpChallengeBinding,
   ZkpPresentationSubmission,
 } from "../types.js";
 import { ZkpVerifyAccessGate } from "../zkp/verifyAccess.js";
+import {
+  AgentSpendCircuitBreaker,
+  BoundedReplayCache,
+  decodePltTransferFromPayload,
+  validatePaymentAuthorizationBindings,
+  type ReplayCacheOptions,
+  type VelocityCapConfig,
+} from "./securityGuard.js";
+
+function toJsonSafe(value: unknown): unknown {
+  if (typeof value === "bigint") {
+    if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(Number.MIN_SAFE_INTEGER)) {
+      return value.toString();
+    }
+    return Number(value);
+  }
+  if (Array.isArray(value)) return value.map(toJsonSafe);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, toJsonSafe(v)]));
+  }
+  return value;
+}
 
 /**
  * Generates a syntactically valid Base58Check Concordium AccountAddress for isolated unit fixtures.
@@ -59,12 +92,14 @@ export interface InMemoryConcordiumKeyAccount {
   publicKeyHex: string;
   balanceMicroCcd: bigint;
   nonce: bigint;
+  tokenBalances?: Record<string, bigint>;
 }
 
 export function createInMemoryEd25519ConcordiumAccount(
   seedByte: number,
   balanceMicroCcd = 50_000_000n,
   nonce = 1n,
+  tokenBalances?: Record<string, bigint>,
 ): InMemoryConcordiumKeyAccount {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
   const spki = publicKey.export({ format: "der", type: "spki" });
@@ -72,24 +107,44 @@ export function createInMemoryEd25519ConcordiumAccount(
   const publicKeyHex = Buffer.from(spki.subarray(-32)).toString("hex");
   const privateKeyHex = Buffer.from(pkcs8.subarray(-32)).toString("hex");
   const accountAddress = makeTestnetFixtureAddress(seedByte);
-  return { accountAddress, privateKeyHex, publicKeyHex, balanceMicroCcd, nonce };
+  return {
+    accountAddress,
+    privateKeyHex,
+    publicKeyHex,
+    balanceMicroCcd,
+    nonce,
+    tokenBalances: tokenBalances ?? {
+      USDR: 100_000_000n,
+      EURR: 100_000_000n,
+    },
+  };
 }
 
 /**
  * Builds an in-memory `FacilitatorConcordiumSigner` that runs real `@concordium/web-sdk`
- * Ed25519 transaction signature verification (Rules 1-9 of ExactConcordiumScheme) without network calls.
+ * Ed25519 transaction signature verification (Rules 1-9 of ExactConcordiumScheme) for BOTH
+ * native CCD and Concordium PLT (`TokenUpdate`) transfers without network calls.
  */
 export function createOfflineFacilitatorSigner(opts: {
   sponsorAccount: InMemoryConcordiumKeyAccount;
   knownAccounts: InMemoryConcordiumKeyAccount[];
   networkCaip2?: Network;
+  tokenDecimals?: Record<string, number>;
 }): { signer: FacilitatorConcordiumSigner; submittedTxs: string[] } {
   const submittedTxs: string[] = [];
   const accountMap = new Map(opts.knownAccounts.map((a) => [a.accountAddress, a]));
   accountMap.set(opts.sponsorAccount.accountAddress, opts.sponsorAccount);
   const network = opts.networkCaip2 ?? CONCORDIUM_TESTNET_CAIP2;
   const sponsorSignableSigner = buildBasicAccountSigner(opts.sponsorAccount.privateKeyHex);
-  const recordedPayloads = new Map<string, { sender: string; recipient?: string; amount?: string }>();
+  const tokenDecimalsMap: Record<string, number> = {
+    USDR: 6,
+    EURR: 6,
+    ...(opts.tokenDecimals ?? {}),
+  };
+  const recordedPayloads = new Map<
+    string,
+    { sender: string; recipient?: string; amount?: string; asset: string }
+  >();
 
   const signer: FacilitatorConcordiumSigner = {
     getAddress: () => opts.sponsorAccount.accountAddress,
@@ -137,11 +192,53 @@ export function createOfflineFacilitatorSigner(opts: {
         typeof v === "bigint" ? v.toString() : v,
       );
       const txHash = crypto.createHash("sha256").update(raw).digest("hex");
-      const p = (signedTxJSON as unknown as { payload?: { toAddress?: string; amount?: string }; header?: { sender?: string } });
+      const p = signedTxJSON as unknown as {
+        payload?: {
+          type?: string;
+          toAddress?: string;
+          amount?: string;
+          tokenId?: string;
+          operations?: unknown;
+        };
+        header?: { sender?: string };
+      };
+      const senderAddr = p.header?.sender ?? "";
+      const senderAcct = accountMap.get(senderAddr);
+
+      let recipient = p.payload?.toAddress;
+      let amountStr = p.payload?.amount ? String(p.payload.amount) : undefined;
+      let asset = "CCD";
+
+      if (p.payload?.type === "tokenUpdate") {
+        const decodedPlt = decodePltTransferFromPayload(p.payload);
+        if ("error" in decodedPlt) {
+          throw new Error(`Invalid PLT tokenUpdate payload on submit: ${decodedPlt.error}`);
+        }
+        recipient = decodedPlt.recipient;
+        amountStr = decodedPlt.amountAtomic.toString();
+        asset = decodedPlt.tokenId;
+        if (senderAcct) {
+          const curBal = senderAcct.tokenBalances?.[decodedPlt.tokenId] ?? 0n;
+          if (curBal < decodedPlt.amountAtomic) {
+            throw new Error("Insufficient PLT balance during submission");
+          }
+          if (!senderAcct.tokenBalances) senderAcct.tokenBalances = {};
+          senderAcct.tokenBalances[decodedPlt.tokenId] = curBal - decodedPlt.amountAtomic;
+          senderAcct.nonce += 1n;
+        }
+      } else if (senderAcct && amountStr) {
+        const ccdAmt = BigInt(amountStr);
+        if (senderAcct.balanceMicroCcd >= ccdAmt) {
+          senderAcct.balanceMicroCcd -= ccdAmt;
+        }
+        senderAcct.nonce += 1n;
+      }
+
       recordedPayloads.set(txHash, {
-        sender: p.header?.sender ?? "",
-        recipient: p.payload?.toAddress,
-        amount: p.payload?.amount,
+        sender: senderAddr,
+        recipient,
+        amount: amountStr,
+        asset,
       });
       submittedTxs.push(txHash);
       return txHash;
@@ -154,11 +251,28 @@ export function createOfflineFacilitatorSigner(opts: {
         sender: meta?.sender ?? "",
         recipient: meta?.recipient,
         amount: meta?.amount,
-        asset: "CCD",
+        asset: meta?.asset ?? "CCD",
       };
     },
-    getTokenBalance: async () => 0n,
-    getTokenDecimals: async () => 6,
+    getTokenBalance: async (address: string, tokenId: string) => {
+      const acct = accountMap.get(address);
+      if (!acct) return 0n;
+      const direct = acct.tokenBalances?.[tokenId];
+      if (direct !== undefined) return direct;
+      const upperKey = Object.keys(acct.tokenBalances ?? {}).find(
+        (k) => k.toUpperCase() === tokenId.toUpperCase(),
+      );
+      return upperKey ? acct.tokenBalances?.[upperKey] ?? 0n : 0n;
+    },
+    getTokenDecimals: async (tokenId: string) => {
+      const direct = tokenDecimalsMap[tokenId];
+      if (direct !== undefined) return direct;
+      const upperKey = Object.keys(tokenDecimalsMap).find(
+        (k) => k.toUpperCase() === tokenId.toUpperCase(),
+      );
+      if (upperKey !== undefined) return tokenDecimalsMap[upperKey]!;
+      throw new Error(`Unknown PLT token decimals for ${tokenId}`);
+    },
   };
 
   return { signer, submittedTxs };
@@ -196,10 +310,7 @@ export async function buildSponsoredCcdPaymentPayload(params: {
     .build();
 
   const signed = await Transaction.sign(signable, buildBasicAccountSigner(params.senderPrivateKeyHex));
-  const rawJson = Transaction.toJSON(signed);
-  const jsonSafe = JSON.parse(
-    JSON.stringify(rawJson, (_, val) => (typeof val === "bigint" ? Number(val) : val)),
-  ) as Record<string, unknown>;
+  const jsonSafe = toJsonSafe(Transaction.toJSON(signed)) as Record<string, unknown>;
 
   return {
     x402Version: 2,
@@ -221,15 +332,87 @@ export async function buildSponsoredCcdPaymentPayload(params: {
   };
 }
 
+/**
+ * Signs a real Concordium V1 sponsored Protocol-Level Token (PLT, e.g. USDR or EURR)
+ * `TokenUpdate` CBOR transfer transaction compatible with `@x402/concordium`.
+ */
+export async function buildSponsoredPltPaymentPayload(params: {
+  senderAddress: string;
+  senderPrivateKeyHex: string;
+  senderNonce: bigint | number;
+  payTo: string;
+  feePayer: string;
+  tokenId: string;
+  amountAtomic: string;
+  decimals?: number;
+  network?: Network;
+  expiryEpochSeconds?: number;
+  maxTimeoutSeconds?: number;
+}): Promise<PaymentPayload> {
+  const network = params.network ?? CONCORDIUM_TESTNET_CAIP2;
+  const maxTimeoutSeconds = params.maxTimeoutSeconds ?? 120;
+  const decimals = params.decimals ?? 6;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expirySec = params.expiryEpochSeconds ?? nowSec + 90;
+
+  const operations = [
+    {
+      [TokenOperationType.Transfer]: {
+        amount: TokenAmount.create(BigInt(params.amountAtomic), decimals),
+        recipient: CborAccountAddress.fromAccountAddress(AccountAddress.fromBase58(params.payTo)),
+        memo: undefined,
+      },
+    },
+  ];
+
+  const signable = Transaction.tokenUpdate({
+    tokenId: TokenId.fromString(params.tokenId),
+    operations: Cbor.encode(operations),
+  })
+    .addMetadata({
+      sender: AccountAddress.fromBase58(params.senderAddress),
+      nonce: SequenceNumber.create(BigInt(params.senderNonce)),
+      expiry: TransactionExpiry.fromEpochSeconds(expirySec),
+    })
+    .addSponsor(AccountAddress.fromBase58(params.feePayer))
+    .build();
+
+  const signed = await Transaction.sign(signable, buildBasicAccountSigner(params.senderPrivateKeyHex));
+  const jsonSafe = toJsonSafe(Transaction.toJSON(signed)) as Record<string, unknown>;
+
+  return {
+    x402Version: 2,
+    accepted: {
+      scheme: "exact",
+      network,
+      asset: params.tokenId,
+      amount: params.amountAtomic,
+      payTo: params.payTo,
+      maxTimeoutSeconds,
+      extra: {
+        feePayer: params.feePayer,
+      },
+    },
+    payload: {
+      signedTransaction: jsonSafe,
+      sender: params.senderAddress,
+    },
+  };
+}
+
 export interface ProtectedGatewayRequest {
   resourcePath: string;
   tokenAddress: string;
   intentProof: Cis8KeyBindingProof;
   intentSummary: string;
+  sessionId?: string;
   zkpPresentation?: ZkpPresentationSubmission;
   paymentPayload?: PaymentPayload;
   minAge?: number;
   requireEuResidency?: boolean;
+  allowedJurisdictions?: readonly string[];
+  blockedJurisdictions?: readonly string[];
+  enforceSanctionsDenylist?: boolean;
   /** Optional custom registry data for isolated deterministic verification/Breaker tests */
   customRecord?: RawAgentRecord | null;
   customCardRawText?: string | null;
@@ -239,6 +422,7 @@ export interface ProtectedGatewayDecision {
   ok: boolean;
   httpStatus: number;
   reasonCode: string;
+  errorCode?: AegisErrorCode;
   detail: string;
   badgeReport?: BadgeVerificationReport;
   paymentRequired?: {
@@ -251,36 +435,90 @@ export interface ProtectedGatewayDecision {
   resourceData?: Record<string, unknown>;
 }
 
+function mapFacilitatorReasonToErrorCode(reason: string): AegisErrorCode {
+  if (reason.includes("expired") || reason.includes("expiry")) {
+    return "ERR_EXPIRED";
+  }
+  if (reason === "ERR_REPLAY") {
+    return "ERR_REPLAY";
+  }
+  if (reason === "ERR_CAP_EXCEEDED") {
+    return "ERR_CAP_EXCEEDED";
+  }
+  if (reason === "ERR_MALFORMED_HEADER") {
+    return "ERR_MALFORMED_HEADER";
+  }
+  return "ERR_PAYMENT_INVALID";
+}
+
 export class Aegis402FirewallEngine {
   readonly network: ConcordiumNetworkId;
   readonly networkCaip2: Network;
   readonly payToAddress: string;
   readonly feePayerAddress: string;
+  readonly paymentAsset: string;
   readonly priceMicroCcd: string;
+  readonly priceAtomic: string;
   readonly registryClient: ConcordiumRegistryClient;
   readonly zkpGate: ZkpVerifyAccessGate;
   readonly auditLedger: Article12AuditLedger;
+  readonly replayCache: BoundedReplayCache;
+  readonly circuitBreaker: AgentSpendCircuitBreaker;
   readonly facilitatorScheme: ConcordiumFacilitatorScheme;
   readonly serverScheme: ConcordiumServerScheme;
   readonly settlementMode: X402SponsoredPaymentReceipt["mode"];
+  private readonly nowFn: () => number;
+  private readonly defaultEnforceSanctionsDenylist: boolean;
+  private readonly defaultAllowedJurisdictions?: readonly string[];
+  private readonly defaultBlockedJurisdictions?: readonly string[];
 
   constructor(opts?: {
     network?: ConcordiumNetworkId;
     payToAddress?: string;
+    paymentAsset?: string;
     priceMicroCcd?: string;
+    priceAtomic?: string;
     registryClient?: ConcordiumRegistryClient;
     zkpGate?: ZkpVerifyAccessGate;
     auditLedger?: Article12AuditLedger;
+    replayCache?: BoundedReplayCache;
+    replayCacheOptions?: ReplayCacheOptions;
+    circuitBreaker?: AgentSpendCircuitBreaker;
+    circuitBreakerOptions?: VelocityCapConfig;
+    enforceSanctionsDenylist?: boolean;
+    allowedJurisdictions?: readonly string[];
+    blockedJurisdictions?: readonly string[];
+    nowFn?: () => number;
     liveFacilitator?: { address: string; privateKeyHex: string };
     offlineFacilitatorSigner?: FacilitatorConcordiumSigner;
   }) {
     this.network = opts?.network ?? "testnet";
     const netCfg = CONCORDIUM_NETWORKS[this.network];
     this.networkCaip2 = netCfg.caip2 as Network;
-    this.priceMicroCcd = opts?.priceMicroCcd ?? "100000"; // 0.10 CCD
-    this.registryClient = opts?.registryClient ?? new ConcordiumRegistryClient({ defaultNetwork: this.network });
-    this.zkpGate = opts?.zkpGate ?? new ZkpVerifyAccessGate();
+    this.paymentAsset = opts?.paymentAsset ?? "CCD";
+    this.priceAtomic = opts?.priceAtomic ?? opts?.priceMicroCcd ?? "100000"; // 0.10 CCD / 0.10 USDR
+    this.priceMicroCcd = this.priceAtomic;
+    this.nowFn = opts?.nowFn ?? Date.now;
+    this.defaultEnforceSanctionsDenylist = opts?.enforceSanctionsDenylist ?? false;
+    this.defaultAllowedJurisdictions = opts?.allowedJurisdictions;
+    this.defaultBlockedJurisdictions = opts?.blockedJurisdictions;
+
+    this.registryClient =
+      opts?.registryClient ?? new ConcordiumRegistryClient({ defaultNetwork: this.network });
+    this.zkpGate = opts?.zkpGate ?? new ZkpVerifyAccessGate(this.nowFn);
     this.auditLedger = opts?.auditLedger ?? new Article12AuditLedger();
+    this.replayCache =
+      opts?.replayCache ??
+      new BoundedReplayCache({
+        nowFn: this.nowFn,
+        ...opts?.replayCacheOptions,
+      });
+    this.circuitBreaker =
+      opts?.circuitBreaker ??
+      new AgentSpendCircuitBreaker({
+        nowFn: this.nowFn,
+        ...opts?.circuitBreakerOptions,
+      });
     this.serverScheme = new ConcordiumServerScheme();
 
     if (opts?.liveFacilitator) {
@@ -291,7 +529,7 @@ export class Aegis402FirewallEngine {
         { host, port, useTls: true, network: this.networkCaip2 },
       );
       this.feePayerAddress = facSigner.getAddress();
-      this.payToAddress = opts?.payToAddress ?? this.feePayerAddress;
+      this.payToAddress = opts?.payToAddress ?? makeTestnetFixtureAddress(99);
       this.facilitatorScheme = new ConcordiumFacilitatorScheme({ signer: facSigner });
       this.settlementMode = "live-testnet-bft";
     } else if (opts?.offlineFacilitatorSigner) {
@@ -317,7 +555,7 @@ export class Aegis402FirewallEngine {
 
   async buildPaymentRequirements(maxTimeoutSeconds = 120): Promise<PaymentRequirements> {
     const parsed = await this.serverScheme.parsePrice(
-      { amount: this.priceMicroCcd, asset: "CCD" },
+      { amount: this.priceAtomic, asset: this.paymentAsset },
       this.networkCaip2,
     );
     const enhanced = await this.serverScheme.enhancePaymentRequirements(
@@ -341,11 +579,23 @@ export class Aegis402FirewallEngine {
     return enhanced;
   }
 
-  async issue402Challenge(params?: { minAge?: number; requireEuResidency?: boolean }) {
+  async issue402Challenge(params?: {
+    minAge?: number;
+    requireEuResidency?: boolean;
+    allowedJurisdictions?: readonly string[];
+    blockedJurisdictions?: readonly string[];
+    enforceSanctionsDenylist?: boolean;
+    bindingContext?: ZkpChallengeBinding;
+  }) {
     const requirements = await this.buildPaymentRequirements();
     const zkpPolicy = this.zkpGate.issueChallenge({
       minAge: params?.minAge ?? 18,
       requireEuResidency: params?.requireEuResidency ?? false,
+      allowedJurisdictions: params?.allowedJurisdictions ?? this.defaultAllowedJurisdictions,
+      blockedJurisdictions: params?.blockedJurisdictions ?? this.defaultBlockedJurisdictions,
+      enforceSanctionsDenylist:
+        params?.enforceSanctionsDenylist ?? this.defaultEnforceSanctionsDenylist,
+      bindingContext: params?.bindingContext,
     });
     const cfg = CONCORDIUM_NETWORKS[this.network];
     return {
@@ -365,10 +615,12 @@ export class Aegis402FirewallEngine {
   async evaluateProtectedRequest(req: ProtectedGatewayRequest): Promise<ProtectedGatewayDecision> {
     const minAge = req.minAge ?? 18;
     const challengeId = req.zkpPresentation?.challengeId ?? "none";
+    const nowMs = this.nowFn();
 
     const logDecision = (opts: {
       decision: "ALLOW" | "DENY";
       reasonCode: string;
+      errorCode?: AegisErrorCode;
       badgeReport?: BadgeVerificationReport;
       zkpValid: boolean;
       zkpReasonCode: string;
@@ -378,6 +630,7 @@ export class Aegis402FirewallEngine {
       const rec = buildArticle12AuditRecord({
         decision: opts.decision,
         reasonCode: opts.reasonCode,
+        errorCode: opts.errorCode,
         network: this.network,
         resourcePath: req.resourcePath,
         chain: req.intentProof.chain,
@@ -396,6 +649,7 @@ export class Aegis402FirewallEngine {
         zkpReasonCode: opts.zkpReasonCode,
         zkpProofDigestHex: opts.zkpDigest,
         x402Settlement: opts.settlement,
+        now: new Date(nowMs),
       });
       return this.auditLedger.append(rec);
     };
@@ -406,6 +660,7 @@ export class Aegis402FirewallEngine {
       const auditRecord = logDecision({
         decision: "DENY",
         reasonCode: "INVALID_EXTERNAL_SIGNATURE",
+        errorCode: "ERR_IDENTITY_UNVERIFIED",
         zkpValid: false,
         zkpReasonCode: "SKIPPED",
         settlement: null,
@@ -414,6 +669,7 @@ export class Aegis402FirewallEngine {
         ok: false,
         httpStatus: 403,
         reasonCode: "INVALID_EXTERNAL_SIGNATURE",
+        errorCode: "ERR_IDENTITY_UNVERIFIED",
         detail: `Caller ${req.intentProof.chain} signature failed verification for ${req.intentProof.address}.`,
         auditRecord,
       };
@@ -444,6 +700,7 @@ export class Aegis402FirewallEngine {
       const auditRecord = logDecision({
         decision: "DENY",
         reasonCode,
+        errorCode: "ERR_IDENTITY_UNVERIFIED",
         badgeReport,
         zkpValid: false,
         zkpReasonCode: "SKIPPED",
@@ -453,6 +710,7 @@ export class Aegis402FirewallEngine {
         ok: false,
         httpStatus: 403,
         reasonCode,
+        errorCode: "ERR_IDENTITY_UNVERIFIED",
         detail: topIssue?.message ?? "Agent badge verification failed.",
         badgeReport,
         auditRecord,
@@ -464,10 +722,20 @@ export class Aegis402FirewallEngine {
       const paymentRequired = await this.issue402Challenge({
         minAge,
         requireEuResidency: req.requireEuResidency,
+        allowedJurisdictions: req.allowedJurisdictions,
+        blockedJurisdictions: req.blockedJurisdictions,
+        enforceSanctionsDenylist: req.enforceSanctionsDenylist,
+        bindingContext: {
+          sessionId: req.sessionId,
+          resourcePath: req.resourcePath,
+          agentAddress: req.intentProof.address,
+          expectedHolderAccount: badgeReport.ownerAccount,
+        },
       });
       const auditRecord = logDecision({
         decision: "DENY",
         reasonCode: "PAYMENT_AND_ZKP_REQUIRED",
+        errorCode: "ERR_PAYMENT_REQUIRED",
         badgeReport,
         zkpValid: false,
         zkpReasonCode: "MISSING_ZKP_PRESENTATION",
@@ -477,6 +745,7 @@ export class Aegis402FirewallEngine {
         ok: false,
         httpStatus: 402,
         reasonCode: "PAYMENT_AND_ZKP_REQUIRED",
+        errorCode: "ERR_PAYMENT_REQUIRED",
         detail: "Identity badge passed; complete ZKP statement challenge and x402 sponsored payment.",
         badgeReport,
         paymentRequired,
@@ -484,11 +753,19 @@ export class Aegis402FirewallEngine {
       };
     }
 
-    const zkpRes = this.zkpGate.verifyPresentation(req.zkpPresentation);
+    const zkpRes = this.zkpGate.verifyPresentation(req.zkpPresentation, {
+      expectedContext: {
+        sessionId: req.sessionId,
+        resourcePath: req.resourcePath,
+        agentAddress: req.intentProof.address,
+        expectedHolderAccount: badgeReport.ownerAccount,
+      },
+    });
     if (!zkpRes.valid) {
       const auditRecord = logDecision({
         decision: "DENY",
         reasonCode: zkpRes.reasonCode,
+        errorCode: zkpRes.errorCode,
         badgeReport,
         zkpValid: false,
         zkpReasonCode: zkpRes.reasonCode,
@@ -498,21 +775,26 @@ export class Aegis402FirewallEngine {
         ok: false,
         httpStatus: 403,
         reasonCode: zkpRes.reasonCode,
+        errorCode: zkpRes.errorCode,
         detail: zkpRes.detail,
         badgeReport,
         auditRecord,
       };
     }
 
-    // Gate 4: Real @x402/concordium 9-rule Verification & Sponsored Settlement
+    // Gate 4: Authoritative x402 Binding, Replay Cache, Velocity/Daily-Cap Breaker & Settlement
     if (!req.paymentPayload) {
       const paymentRequired = await this.issue402Challenge({
         minAge,
         requireEuResidency: req.requireEuResidency,
+        allowedJurisdictions: req.allowedJurisdictions,
+        blockedJurisdictions: req.blockedJurisdictions,
+        enforceSanctionsDenylist: req.enforceSanctionsDenylist,
       });
       const auditRecord = logDecision({
         decision: "DENY",
         reasonCode: "X402_PAYMENT_REQUIRED",
+        errorCode: "ERR_PAYMENT_REQUIRED",
         badgeReport,
         zkpValid: true,
         zkpReasonCode: zkpRes.reasonCode,
@@ -523,20 +805,32 @@ export class Aegis402FirewallEngine {
         ok: false,
         httpStatus: 402,
         reasonCode: "X402_PAYMENT_REQUIRED",
-        detail: "ZKP verified; attach x402 PAYMENT-SIGNATURE header for sponsored CCD settlement.",
+        errorCode: "ERR_PAYMENT_REQUIRED",
+        detail: `ZKP verified; attach x402 PAYMENT-SIGNATURE header for sponsored ${this.paymentAsset} settlement.`,
         badgeReport,
         paymentRequired,
         auditRecord,
       };
     }
 
-    const requirements = req.paymentPayload.accepted;
-    const settleRes = await this.facilitatorScheme.settle(req.paymentPayload, requirements);
-    if (!settleRes.success) {
-      const reason = settleRes.errorReason ?? "x402_verification_failed";
+    // Construct authoritative server PaymentRequirements (NEVER trust client's req.paymentPayload.accepted)
+    const serverRequirements = await this.buildPaymentRequirements(
+      req.paymentPayload.accepted?.maxTimeoutSeconds ?? 120,
+    );
+
+    const bindingCheck = validatePaymentAuthorizationBindings(
+      req.paymentPayload,
+      serverRequirements,
+      { nowEpochSeconds: Math.floor(nowMs / 1000) },
+    );
+    if (!bindingCheck.valid) {
+      const reason = bindingCheck.reasonCode ?? "x402_binding_invalid";
+      const errCode = bindingCheck.errorCode ?? mapFacilitatorReasonToErrorCode(reason);
+      const status = bindingCheck.httpStatus ?? 402;
       const auditRecord = logDecision({
         decision: "DENY",
         reasonCode: reason,
+        errorCode: errCode,
         badgeReport,
         zkpValid: true,
         zkpReasonCode: zkpRes.reasonCode,
@@ -545,37 +839,193 @@ export class Aegis402FirewallEngine {
           settled: false,
           mode: this.settlementMode,
           network: this.networkCaip2,
-          asset: requirements.asset,
-          amountAtomic: requirements.amount,
-          payerAccount: settleRes.payer ?? "",
-          payToAccount: requirements.payTo,
+          asset: serverRequirements.asset,
+          amountAtomic: serverRequirements.amount,
+          payerAccount: bindingCheck.sender ?? "",
+          payToAccount: serverRequirements.payTo,
           feeSponsorAccount: this.feePayerAddress,
           errorReason: reason,
-          settledAtUtc: new Date().toISOString(),
+          errorCode: errCode,
+          settledAtUtc: new Date(nowMs).toISOString(),
+        },
+      });
+      return {
+        ok: false,
+        httpStatus: status,
+        reasonCode: reason,
+        errorCode: errCode,
+        detail: bindingCheck.detail ?? "x402 payment authorization failed binding check.",
+        badgeReport,
+        auditRecord,
+      };
+    }
+
+    // Atomic replay cache & concurrent in-flight lock acquisition
+    const replayKeys = bindingCheck.replayKeys ?? [];
+    const replayLock = this.replayCache.tryAcquire(replayKeys, nowMs);
+    if (!replayLock.allowed) {
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode: "ERR_REPLAY",
+        errorCode: "ERR_REPLAY",
+        badgeReport,
+        zkpValid: true,
+        zkpReasonCode: zkpRes.reasonCode,
+        zkpDigest: zkpRes.proofDigestHex,
+        settlement: {
+          settled: false,
+          mode: this.settlementMode,
+          network: this.networkCaip2,
+          asset: serverRequirements.asset,
+          amountAtomic: serverRequirements.amount,
+          payerAccount: bindingCheck.sender ?? "",
+          payToAccount: serverRequirements.payTo,
+          feeSponsorAccount: this.feePayerAddress,
+          errorReason: "ERR_REPLAY",
+          errorCode: "ERR_REPLAY",
+          settledAtUtc: new Date(nowMs).toISOString(),
+        },
+      });
+      return {
+        ok: false,
+        httpStatus: 409,
+        reasonCode: "ERR_REPLAY",
+        errorCode: "ERR_REPLAY",
+        detail: replayLock.detail ?? "Payment authorization replay rejected.",
+        badgeReport,
+        auditRecord,
+      };
+    }
+
+    // Per-agent velocity & 24h spending cap circuit breaker reservation
+    const agentKey = `${this.network}:${req.tokenAddress}:${req.intentProof.address.toLowerCase()}`;
+    const payerKey = `${this.network}:payer:${bindingCheck.sender ?? ""}`;
+    const budgetReservation = this.circuitBreaker.reserve({
+      agentKey,
+      payerKey,
+      asset: serverRequirements.asset,
+      amountAtomic: bindingCheck.amountAtomic ?? BigInt(serverRequirements.amount),
+      nowOverrideMs: nowMs,
+    });
+    if (!budgetReservation.allowed) {
+      this.replayCache.abort(replayKeys);
+      const errCode = budgetReservation.errorCode ?? "ERR_CAP_EXCEEDED";
+      const reason = budgetReservation.reasonCode ?? "ERR_CAP_EXCEEDED";
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode: reason,
+        errorCode: errCode,
+        badgeReport,
+        zkpValid: true,
+        zkpReasonCode: zkpRes.reasonCode,
+        zkpDigest: zkpRes.proofDigestHex,
+        settlement: {
+          settled: false,
+          mode: this.settlementMode,
+          network: this.networkCaip2,
+          asset: serverRequirements.asset,
+          amountAtomic: serverRequirements.amount,
+          payerAccount: bindingCheck.sender ?? "",
+          payToAccount: serverRequirements.payTo,
+          feeSponsorAccount: this.feePayerAddress,
+          errorReason: reason,
+          errorCode: errCode,
+          settledAtUtc: new Date(nowMs).toISOString(),
+        },
+      });
+      return {
+        ok: false,
+        httpStatus: 429,
+        reasonCode: reason,
+        errorCode: errCode,
+        detail: budgetReservation.detail ?? "Agent velocity or daily spending cap exceeded.",
+        badgeReport,
+        auditRecord,
+      };
+    }
+
+    let settleRes: Awaited<ReturnType<ConcordiumFacilitatorScheme["settle"]>>;
+    try {
+      settleRes = await this.facilitatorScheme.settle(req.paymentPayload, serverRequirements);
+    } catch (err) {
+      budgetReservation.release();
+      this.replayCache.abort(replayKeys);
+      const reason = err instanceof Error ? err.message : "x402_facilitator_exception";
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode: reason,
+        errorCode: "ERR_PAYMENT_INVALID",
+        badgeReport,
+        zkpValid: true,
+        zkpReasonCode: zkpRes.reasonCode,
+        zkpDigest: zkpRes.proofDigestHex,
+        settlement: null,
+      });
+      return {
+        ok: false,
+        httpStatus: 402,
+        reasonCode: reason,
+        errorCode: "ERR_PAYMENT_INVALID",
+        detail: `Facilitator exception during settlement: ${reason}`,
+        badgeReport,
+        auditRecord,
+      };
+    }
+
+    if (!settleRes.success) {
+      budgetReservation.release();
+      this.replayCache.abort(replayKeys);
+      const reason = settleRes.errorReason ?? "x402_verification_failed";
+      const errCode = mapFacilitatorReasonToErrorCode(reason);
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode: reason,
+        errorCode: errCode,
+        badgeReport,
+        zkpValid: true,
+        zkpReasonCode: zkpRes.reasonCode,
+        zkpDigest: zkpRes.proofDigestHex,
+        settlement: {
+          settled: false,
+          mode: this.settlementMode,
+          network: this.networkCaip2,
+          asset: serverRequirements.asset,
+          amountAtomic: serverRequirements.amount,
+          payerAccount: settleRes.payer ?? "",
+          payToAccount: serverRequirements.payTo,
+          feeSponsorAccount: this.feePayerAddress,
+          errorReason: reason,
+          errorCode: errCode,
+          settledAtUtc: new Date(nowMs).toISOString(),
         },
       });
       return {
         ok: false,
         httpStatus: 402,
         reasonCode: reason,
+        errorCode: errCode,
         detail: `@x402/concordium facilitator rejected payment: ${reason}`,
         badgeReport,
         auditRecord,
       };
     }
 
+    // Commit both replay cache entry and spending cap reservation atomically
+    this.replayCache.commit(replayKeys, nowMs);
+    budgetReservation.commit();
+
     const paymentReceipt: X402SponsoredPaymentReceipt = {
       settled: true,
       mode: this.settlementMode,
       network: this.networkCaip2,
-      asset: requirements.asset,
-      amountAtomic: requirements.amount,
+      asset: serverRequirements.asset,
+      amountAtomic: serverRequirements.amount,
       payerAccount: settleRes.payer ?? "",
-      payToAccount: requirements.payTo,
+      payToAccount: serverRequirements.payTo,
       feeSponsorAccount: this.feePayerAddress,
       transactionHash: settleRes.transaction,
       explorerUrl: getExplorerTxUrl(this.networkCaip2, settleRes.transaction),
-      settledAtUtc: new Date().toISOString(),
+      settledAtUtc: new Date(nowMs).toISOString(),
     };
 
     const auditRecord = logDecision({
@@ -592,8 +1042,7 @@ export class Aegis402FirewallEngine {
       ok: true,
       httpStatus: 200,
       reasonCode: "VERIFIED_TRUSTED_SETTLEMENT",
-      detail:
-        "Verified CIS-8004 badge + CIS-8 external key + ZKP attribute proof + gas-sponsored x402 settlement.",
+      detail: `Verified CIS-8004 badge + CIS-8 external key + ZKP attribute proof + gas-sponsored x402 ${serverRequirements.asset} settlement.`,
       badgeReport,
       paymentReceipt,
       auditRecord,
@@ -602,6 +1051,7 @@ export class Aegis402FirewallEngine {
         protectedAsset: "EVM/Solana Multi-Venue Execution Signal",
         accountableOwner: badgeReport.ownerAccount,
         externalKey: `${req.intentProof.externalKey.namespace}:${req.intentProof.address}`,
+        settlementAsset: serverRequirements.asset,
         settlementTxHash: settleRes.transaction,
       },
     };
@@ -866,7 +1316,6 @@ export async function executeBreakerScenario(
 
   const decision = await baseEngine.evaluateProtectedRequest(req);
   const blocked = !decision.ok && decision.httpStatus === expectedHttpStatus;
-  // Ensure clean Solana base58 import stays referenced cleanly
   void encodeBase58(new Uint8Array([1]));
 
   return {
@@ -876,6 +1325,7 @@ export async function executeBreakerScenario(
     actualHttpStatus: decision.httpStatus,
     expectedReasonCode,
     actualReasonCode: decision.reasonCode,
+    errorCode: decision.errorCode,
     blocked,
     detail: decision.detail,
     auditRecordId: decision.auditRecord.recordId,

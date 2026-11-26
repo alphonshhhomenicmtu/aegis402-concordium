@@ -1,0 +1,13 @@
+title = "Aegis402 Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public Concordium CIS-8 curve enum identifiers and public Testnet CIS-8004 badge addresses"
+regexTarget = "secret"
+regexes = [
+  "^secp256k1-(?:un)?compressed$",
+  "^JyP9YMpZiLonUUpnUG9Xc$",
+  "^JyP9AEGIS402[A-Za-z0-9]+$",
+]

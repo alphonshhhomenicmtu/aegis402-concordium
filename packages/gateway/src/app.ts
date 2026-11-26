@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import express from "express";
 import {
   Aegis402FirewallEngine,
+  buildArticle12AuditRecord,
   buildLocalCis8CanonicalBytesHex,
   buildSponsoredCcdPaymentPayload,
   CONCORDIUM_BADGE_EXTENSION_URI,
@@ -10,6 +11,7 @@ import {
   ConcordiumRegistryClient,
   createMatchedTrustedAgentScenario,
   executeBreakerScenario,
+  parsePaymentSignatureHeader,
   signCis8WithEvmKey,
   signCis8WithSolanaKey,
   type BreakerAttackId,
@@ -122,8 +124,29 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
   app.post("/api/zkp/challenge", (req, res) => {
     const minAge = typeof req.body?.minAge === "number" ? req.body.minAge : 18;
     const requireEuResidency = Boolean(req.body?.requireEuResidency);
-    const policy = engine.zkpGate.issueChallenge({ minAge, requireEuResidency });
-    res.json(policy);
+    const allowedJurisdictions = Array.isArray(req.body?.allowedJurisdictions)
+      ? (req.body.allowedJurisdictions as string[])
+      : undefined;
+    const blockedJurisdictions = Array.isArray(req.body?.blockedJurisdictions)
+      ? (req.body.blockedJurisdictions as string[])
+      : undefined;
+    const enforceSanctionsDenylist = Boolean(req.body?.enforceSanctionsDenylist);
+    try {
+      const policy = engine.zkpGate.issueChallenge({
+        minAge,
+        requireEuResidency,
+        allowedJurisdictions,
+        blockedJurisdictions,
+        enforceSanctionsDenylist,
+      });
+      res.json(policy);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        errorCode: "ERR_INVALID_PROOF",
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   });
 
   // Standard x402 resource discovery on GET without headers -> 402 Payment Required
@@ -136,22 +159,70 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
     res.status(402).json({
       ok: false,
       reasonCode: "PAYMENT_AND_ZKP_REQUIRED",
+      errorCode: "ERR_PAYMENT_REQUIRED",
       ...challenge,
     });
   });
 
   app.post("/api/protected/alpha-signal", async (req, res) => {
-    const body = req.body as ProtectedGatewayRequest;
+    const body = (req.body ?? {}) as ProtectedGatewayRequest;
+    const rawHeader = req.headers["payment-signature"] ?? req.headers["x-payment"];
+    let headerPayload: PaymentPayload | undefined;
+
+    if (rawHeader !== undefined) {
+      const parsedHeader = parsePaymentSignatureHeader(
+        Array.isArray(rawHeader) ? rawHeader[0] : rawHeader,
+      );
+      if (!parsedHeader.ok) {
+        const auditRecord = engine.auditLedger.append(
+          buildArticle12AuditRecord({
+            decision: "DENY",
+            reasonCode: "ERR_MALFORMED_HEADER",
+            errorCode: "ERR_MALFORMED_HEADER",
+            network: engine.network,
+            resourcePath: "/api/protected/alpha-signal",
+            chain: body?.intentProof?.chain ?? "evm",
+            agentAddress: body?.intentProof?.address ?? "unknown",
+            intentSummary: body?.intentSummary ?? "Malformed PAYMENT-SIGNATURE header rejected",
+            tokenAddress: body?.tokenAddress ?? "unknown",
+            badgeValid: false,
+            challengeId: body?.zkpPresentation?.challengeId ?? "none",
+            minAgeRequired: typeof body?.minAge === "number" ? body.minAge : 18,
+            zkpValid: false,
+            zkpReasonCode: "SKIPPED",
+            x402Settlement: null,
+          }),
+        );
+        res.status(parsedHeader.httpStatus ?? 400).json({
+          ok: false,
+          httpStatus: parsedHeader.httpStatus ?? 400,
+          reasonCode: "ERR_MALFORMED_HEADER",
+          errorCode: "ERR_MALFORMED_HEADER",
+          detail: parsedHeader.detail,
+          auditRecordId: auditRecord.recordId,
+        });
+        return;
+      }
+      headerPayload = parsedHeader.payload;
+    }
+
     if (!body?.tokenAddress || !body?.intentProof) {
       res.status(400).json({
         ok: false,
         reasonCode: "INVALID_REQUEST",
+        errorCode: "ERR_MALFORMED_HEADER",
         error: "tokenAddress and intentProof are required",
       });
       return;
     }
     const decision = await engine.evaluateProtectedRequest({
       ...body,
+      paymentPayload: body.paymentPayload ?? headerPayload,
+      sessionId:
+        body.sessionId ??
+        (typeof req.headers["x-aegis-session-id"] === "string"
+          ? req.headers["x-aegis-session-id"]
+          : undefined),
       resourcePath: "/api/protected/alpha-signal",
     });
     if (decision.paymentRequired) {
@@ -170,6 +241,7 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
       ok: decision.ok,
       httpStatus: decision.httpStatus,
       reasonCode: decision.reasonCode,
+      errorCode: decision.errorCode,
       detail: decision.detail,
       badgeReport: decision.badgeReport,
       payment: decision.paymentReceipt,

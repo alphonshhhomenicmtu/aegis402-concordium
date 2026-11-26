@@ -18,6 +18,7 @@
     "test:live": "vitest run tests/liveTestnetRead.test.ts",
     "dev:gateway": "npm --workspace packages/gateway run dev",
     "dev:web": "npm --workspace packages/web run dev",
+    "preflight:testnet": "tsx scripts/preflight-testnet.ts",
     "demo:live-testnet": "tsx scripts/run-live-testnet-demo.ts"
   },
   "dependencies": {

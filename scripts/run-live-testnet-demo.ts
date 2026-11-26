@@ -39,6 +39,8 @@ import {
   createMatchedTrustedAgentScenario,
   makeTestnetFixtureAddress,
   signCis8WithEvmKey,
+  validateConcordiumWalletExport,
+  validateThreeAccountTopology,
 } from "../packages/core/src/index.js";
 
 interface ParsedConcordiumWallet {
@@ -47,7 +49,19 @@ interface ParsedConcordiumWallet {
   walletExport: ReturnType<typeof parseWallet>;
 }
 
-function loadWalletFromEnv(envVarName: string): ParsedConcordiumWallet {
+async function parseValidatedWalletRaw(raw: string, label: string): Promise<ParsedConcordiumWallet> {
+  const checked = await validateConcordiumWalletExport(raw, "testnet");
+  if (!checked.summary.valid || !checked.internal) {
+    throw new Error(`Wallet preflight failed (${label}): ${checked.summary.error ?? "invalid schema"}`);
+  }
+  return {
+    address: checked.internal.address,
+    signKeyHex: checked.internal.signKeyHex,
+    walletExport: checked.internal.walletExport,
+  };
+}
+
+async function loadWalletFromEnv(envVarName: string): Promise<ParsedConcordiumWallet> {
   const filePath = process.env[envVarName]?.trim();
   if (!filePath) {
     throw new Error(
@@ -59,21 +73,61 @@ function loadWalletFromEnv(envVarName: string): ParsedConcordiumWallet {
     throw new Error(`Wallet file not found at ${resolved} (from ${envVarName})`);
   }
   const raw = fs.readFileSync(resolved, "utf8");
-  const walletExport = parseWallet(raw);
-  const json = JSON.parse(raw) as {
-    value?: {
-      address?: string;
-      accountKeys?: {
-        keys?: Record<string, { keys?: Record<string, { signKey?: string }> }>;
-      };
+  return parseValidatedWalletRaw(raw, envVarName);
+}
+
+async function loadThreeTestnetWallets(): Promise<{
+  ownerWallet: ParsedConcordiumWallet;
+  payerWallet: ParsedConcordiumWallet;
+  sponsorWallet: ParsedConcordiumWallet;
+}> {
+  const bundlePath = process.env.CONCORDIUM_ACCOUNTS_BUNDLE_PATH?.trim();
+  if (bundlePath) {
+    const resolved = path.resolve(bundlePath);
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`Accounts bundle file not found at ${resolved}`);
+    }
+    const parsed = JSON.parse(fs.readFileSync(resolved, "utf8")) as {
+      owner?: unknown;
+      payer?: unknown;
+      sponsor?: unknown;
     };
-  };
-  const address = walletExport.value.address;
-  const signKeyHex = json.value?.accountKeys?.keys?.["0"]?.keys?.["0"]?.signKey;
-  if (!address || !signKeyHex) {
-    throw new Error(`Wallet export at ${resolved} does not contain accountKeys[0][0].signKey`);
+    if (!parsed.owner || !parsed.payer || !parsed.sponsor) {
+      throw new Error(
+        "CONCORDIUM_ACCOUNTS_BUNDLE_PATH must contain { owner, payer, sponsor } wallet export JSON objects.",
+      );
+    }
+    const [ownerWallet, payerWallet, sponsorWallet] = await Promise.all([
+      parseValidatedWalletRaw(
+        typeof parsed.owner === "string" ? parsed.owner : JSON.stringify(parsed.owner),
+        "bundle.owner",
+      ),
+      parseValidatedWalletRaw(
+        typeof parsed.payer === "string" ? parsed.payer : JSON.stringify(parsed.payer),
+        "bundle.payer",
+      ),
+      parseValidatedWalletRaw(
+        typeof parsed.sponsor === "string" ? parsed.sponsor : JSON.stringify(parsed.sponsor),
+        "bundle.sponsor",
+      ),
+    ]);
+    return { ownerWallet, payerWallet, sponsorWallet };
   }
-  return { address, signKeyHex, walletExport };
+
+  const payerEnv = process.env.CONCORDIUM_PAYER_WALLET_JSON_PATH
+    ? "CONCORDIUM_PAYER_WALLET_JSON_PATH"
+    : "CONCORDIUM_WALLET_JSON_PATH";
+  const payerWallet = await loadWalletFromEnv(payerEnv);
+  const ownerWallet = process.env.CONCORDIUM_OWNER_WALLET_JSON_PATH
+    ? await loadWalletFromEnv("CONCORDIUM_OWNER_WALLET_JSON_PATH")
+    : payerWallet;
+  if (!process.env.CONCORDIUM_SPONSOR_WALLET_JSON_PATH) {
+    throw new Error(
+      "Missing CONCORDIUM_SPONSOR_WALLET_JSON_PATH (or CONCORDIUM_ACCOUNTS_BUNDLE_PATH). @x402/concordium Rule 9 requires sponsor account != payer account.",
+    );
+  }
+  const sponsorWallet = await loadWalletFromEnv("CONCORDIUM_SPONSOR_WALLET_JSON_PATH");
+  return { ownerWallet, payerWallet, sponsorWallet };
 }
 
 async function main() {
@@ -149,18 +203,41 @@ async function main() {
     return;
   }
 
-  // Load Concordium Testnet wallet(s) without ever logging secret key material
-  const payerWallet = loadWalletFromEnv("CONCORDIUM_WALLET_JSON_PATH");
-  const sponsorWallet = process.env.CONCORDIUM_SPONSOR_WALLET_JSON_PATH
-    ? loadWalletFromEnv("CONCORDIUM_SPONSOR_WALLET_JSON_PATH")
-    : payerWallet;
+  // Load & preflight Concordium Testnet wallets without ever logging secret key material
+  const { ownerWallet, payerWallet, sponsorWallet } = await loadThreeTestnetWallets();
+  const defaultPayTo =
+    ownerWallet.address !== payerWallet.address && ownerWallet.address !== sponsorWallet.address
+      ? ownerWallet.address
+      : makeTestnetFixtureAddress(77);
+  const payToAddress = process.env.AEGIS_RECIPIENT_ACCOUNT?.trim() || defaultPayTo;
 
-  const payerAcctInfo = await chainClient.inspectAccount(payerWallet.address);
+  const [ownerAcctInfo, payerAcctInfo, sponsorAcctInfo] = await Promise.all([
+    chainClient.inspectAccount(ownerWallet.address),
+    chainClient.inspectAccount(payerWallet.address),
+    chainClient.inspectAccount(sponsorWallet.address),
+  ]);
   console.log(
-    `\nPayer Account: ${payerWallet.address} | Balance: ${(Number(payerAcctInfo.amountMicroCcd) / 1_000_000).toFixed(4)} CCD | Next Nonce: ${payerAcctInfo.nextNonce}`,
+    `\nOwner Account:   ${ownerWallet.address} | Balance: ${(Number(ownerAcctInfo.amountMicroCcd) / 1_000_000).toFixed(4)} CCD | Next Nonce: ${ownerAcctInfo.nextNonce}`,
   );
-  if (BigInt(payerAcctInfo.amountMicroCcd) < 5_000_000n) {
-    throw new Error("Insufficient Testnet CCD balance (< 5 CCD). Fund wallet via Concordium Testnet faucet.");
+  console.log(
+    `Payer Account:   ${payerWallet.address} | Balance: ${(Number(payerAcctInfo.amountMicroCcd) / 1_000_000).toFixed(4)} CCD | Next Nonce: ${payerAcctInfo.nextNonce}`,
+  );
+  console.log(
+    `Sponsor Account: ${sponsorWallet.address} | Balance: ${(Number(sponsorAcctInfo.amountMicroCcd) / 1_000_000).toFixed(4)} CCD | Next Nonce: ${sponsorAcctInfo.nextNonce}`,
+  );
+
+  const topo = validateThreeAccountTopology({
+    ownerAddress: ownerWallet.address,
+    payerAddress: payerWallet.address,
+    sponsorAddress: sponsorWallet.address,
+    payToAddress,
+    ownerBalanceMicroCcd: process.env.AEGIS_SKIP_MINT === "1" ? undefined : BigInt(ownerAcctInfo.amountMicroCcd),
+    payerBalanceMicroCcd: BigInt(payerAcctInfo.amountMicroCcd),
+    sponsorBalanceMicroCcd: BigInt(sponsorAcctInfo.amountMicroCcd),
+    requiredPriceMicroCcd: 10_000n,
+  });
+  if (!topo.valid) {
+    throw new Error(`Preflight account topology/balance validation failed:\n- ${topo.issues.join("\n- ")}`);
   }
 
   const agentCardUri =
@@ -198,11 +275,11 @@ async function main() {
       },
       schema,
     );
-    const nextNonce = await grpc.getNextAccountNonce(AccountAddress.fromBase58(payerWallet.address));
+    const nextNonce = await grpc.getNextAccountNonce(AccountAddress.fromBase58(ownerWallet.address));
     const tx = {
       type: AccountTransactionType.Update as const,
       header: {
-        sender: AccountAddress.fromBase58(payerWallet.address),
+        sender: AccountAddress.fromBase58(ownerWallet.address),
         nonce: nextNonce.nonce,
         expiry: TransactionExpiry.futureMinutes(10),
       },
@@ -214,7 +291,7 @@ async function main() {
         message: paramBytes,
       },
     };
-    const signer = buildAccountSigner(payerWallet.walletExport);
+    const signer = buildAccountSigner(ownerWallet.walletExport);
     const sig = await signTransaction(tx, signer);
     const hash = await grpc.sendAccountTransaction(tx, sig);
     cis8004TxHash = hash.toString();
@@ -230,7 +307,7 @@ async function main() {
   console.log("\n[Step 2/3] Generating ephemeral EVM secp256k1 key & signing CIS-8 proof...");
   const evmIdentity = createEvmAgentIdentity();
   const canonical = await registryClient.buildCis8CanonicalBytes({
-    concordiumAccount: payerWallet.address,
+    concordiumAccount: ownerWallet.address,
     externalNamespace: "eip155:1",
     externalKeyType: "secp256k1-uncompressed",
     externalPublicKeyHex: evmIdentity.publicKeyUncompressedHex,
@@ -239,17 +316,13 @@ async function main() {
   });
   const cis8Proof = await signCis8WithEvmKey({
     privateKeyHex: evmIdentity.privateKeyHex,
-    concordiumAccount: payerWallet.address,
+    concordiumAccount: ownerWallet.address,
     canonicalBytesHex: canonical.bytes_hex,
   });
-  console.log(`EVM Agent Address: ${cis8Proof.address} (bound to ${payerWallet.address})`);
+  console.log(`EVM Agent Address: ${cis8Proof.address} (bound to ${ownerWallet.address})`);
 
   // Step 3: Live @x402/concordium settlement on Concordium Testnet
   console.log("\n[Step 3/3] Executing live @x402/concordium settlement on Concordium Testnet...");
-  const payToAddress = process.env.AEGIS_RECIPIENT_ACCOUNT?.trim() || makeTestnetFixtureAddress(77);
-  if (payToAddress === payerWallet.address) {
-    throw new Error("AEGIS_RECIPIENT_ACCOUNT must differ from payer account (x402 Rule 4: sender != payTo)");
-  }
 
   const liveEngine = new Aegis402FirewallEngine({
     network: "testnet",
@@ -302,6 +375,7 @@ async function main() {
   const sanitizedReceipt = {
     timestampUtc: new Date().toISOString(),
     network: netCfg.caip2,
+    ownerAccount: ownerWallet.address,
     payerAccount: payerWallet.address,
     sponsorAccount: sponsorWallet.address,
     payToAccount: payToAddress,

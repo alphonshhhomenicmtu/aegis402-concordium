@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { EU_AI_ACT_ARTICLE_REF, type ConcordiumNetworkId } from "../constants.js";
 import type {
+  AegisErrorCode,
   Article12AuditRecord,
   ExternalChainKind,
   X402SponsoredPaymentReceipt,
@@ -9,6 +10,7 @@ import type {
 export interface BuildArticle12RecordInput {
   decision: "ALLOW" | "DENY";
   reasonCode: string;
+  errorCode?: AegisErrorCode;
   network: ConcordiumNetworkId;
   resourcePath: string;
   chain: ExternalChainKind;
@@ -65,6 +67,7 @@ export function buildArticle12AuditRecord(input: BuildArticle12RecordInput): Art
     timestampUtc: now.toISOString(),
     decision: input.decision,
     reasonCode: input.reasonCode,
+    ...(input.errorCode ? { errorCode: input.errorCode } : {}),
     network: input.network,
     resourcePath: input.resourcePath,
     actionIntent: {

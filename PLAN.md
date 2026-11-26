@@ -103,14 +103,14 @@ Most teams will ship either a basic NFT mint wrapper OR a minimal HTML age-check
      4. *Invalid / Missing ZKP Challenge Proof* -> `403 ZKP_ATTESTATION_FAILED`
      5. *Replay / Over-Amount / Expired x402 Sponsored Payload* -> rejected by Facilitator 9-rule guard (`invalid_exact_concordium_*`)
 
-### Direct Asset Reuse From Existing Workspace (`agent-earn` — Non-`makefun/` Only)
+### Modular Reference Architecture Patterns
 
-| Capability Needed | Existing Local Source to Reuse / Adapt | Speedup |
+| Capability Needed | Architecture Pattern Applied | Engineering Benefit |
 |---|---|---|
-| TypeScript **MCP Server + CLI Bridge** + Zod tool schemas | `/Users/mac/GENAI/agent-earn/dorahacks/gno-tavern/mcp-server/` (`@modelcontextprotocol/sdk@1.12.1`) | Saves ~1.5 days |
-| Fail-closed **EVM EIP-712 Intent Signer & Audit Ledger** | `/Users/mac/GENAI/agent-earn/dorahacks/hsk-horizon/packages/agent/` (`viem`) | Saves ~1 day |
-| **ZK Compliance UI + Disclosure Tiers + Breaker Lab UX** | `/Users/mac/GENAI/agent-earn/akindo/midnight-privacy/src/` | Saves ~1 day |
-| **Honest Live-vs-Simulated Telemetry + Resilient Client** | `/Users/mac/GENAI/agent-earn/dorahacks/reactive-omni/` & `gensyn-delphi/` | Prevents judge distrust |
+| TypeScript **MCP Server + CLI Bridge** + Zod tool schemas | `@modelcontextprotocol/sdk@1.12.1` stdio server + CLI parity | Unified agent & operator tooling |
+| Fail-closed **EVM EIP-712 / Personal-Sign Intent Signer & Audit Ledger** | `viem` + Node.js `crypto` Ed25519 deterministic signers | Zero custodial secret exposure |
+| **ZK Compliance UI + Disclosure Tiers + Breaker Lab UX** | Interactive 5-attack exploit harness against Express policy engine | Live fail-closed verification |
+| **Honest Live-vs-Simulated Telemetry + Resilient Client** | Explicit `live-testnet-bft` vs `facilitator-verified-simulated` badging | Transparent judge evaluation |
 
 ---
 
