@@ -1,0 +1,884 @@
+import crypto from "node:crypto";
+import {
+  AccountAddress,
+  buildBasicAccountSigner,
+  CcdAmount,
+  SequenceNumber,
+  TransactionExpiry,
+  type AccountInfo,
+} from "@concordium/web-sdk";
+import { Transaction } from "@concordium/web-sdk/transactions";
+import {
+  CONCORDIUM_TESTNET_CAIP2,
+  getConcordiumGrpcUrl,
+  getExplorerTxUrl,
+  parseGrpcUrl,
+  toConcordiumFacilitatorSigner,
+  type FacilitatorConcordiumSigner,
+  type SignableV1Transaction,
+  type TransactionInfo,
+} from "@x402/concordium";
+import { ExactConcordiumScheme as ConcordiumFacilitatorScheme } from "@x402/concordium/exact/facilitator";
+import { ExactConcordiumScheme as ConcordiumServerScheme } from "@x402/concordium/exact/server";
+import type { Network, PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import { Article12AuditLedger, buildArticle12AuditRecord } from "../audit/article12.js";
+import { CONCORDIUM_BADGE_EXTENSION_URI, CONCORDIUM_NETWORKS, type ConcordiumNetworkId } from "../constants.js";
+import {
+  buildLocalCis8CanonicalBytesHex,
+  createEvmAgentIdentity,
+  createSolanaAgentIdentity,
+  encodeBase58,
+  signCis8WithEvmKey,
+  signCis8WithSolanaKey,
+  verifyCis8ProofLocally,
+} from "../crypto/crossChainKeys.js";
+import { ConcordiumRegistryClient, type RawAgentRecord } from "../registry/mcpClient.js";
+import type {
+  Article12AuditRecord,
+  BadgeVerificationReport,
+  BreakerAttackId,
+  BreakerScenarioResult,
+  Cis8KeyBindingProof,
+  ExternalChainKind,
+  X402SponsoredPaymentReceipt,
+  ZkpPresentationSubmission,
+} from "../types.js";
+import { ZkpVerifyAccessGate } from "../zkp/verifyAccess.js";
+
+/**
+ * Generates a syntactically valid Base58Check Concordium AccountAddress for isolated unit fixtures.
+ */
+export function makeTestnetFixtureAddress(seedByte: number): string {
+  const bytes = Uint8Array.from(Array.from({ length: 32 }, (_, i) => (seedByte + i * 7) & 0xff));
+  return AccountAddress.fromBuffer(bytes.buffer).address;
+}
+
+export interface InMemoryConcordiumKeyAccount {
+  accountAddress: string;
+  privateKeyHex: string;
+  publicKeyHex: string;
+  balanceMicroCcd: bigint;
+  nonce: bigint;
+}
+
+export function createInMemoryEd25519ConcordiumAccount(
+  seedByte: number,
+  balanceMicroCcd = 50_000_000n,
+  nonce = 1n,
+): InMemoryConcordiumKeyAccount {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" });
+  const publicKeyHex = Buffer.from(spki.subarray(-32)).toString("hex");
+  const privateKeyHex = Buffer.from(pkcs8.subarray(-32)).toString("hex");
+  const accountAddress = makeTestnetFixtureAddress(seedByte);
+  return { accountAddress, privateKeyHex, publicKeyHex, balanceMicroCcd, nonce };
+}
+
+/**
+ * Builds an in-memory `FacilitatorConcordiumSigner` that runs real `@concordium/web-sdk`
+ * Ed25519 transaction signature verification (Rules 1-9 of ExactConcordiumScheme) without network calls.
+ */
+export function createOfflineFacilitatorSigner(opts: {
+  sponsorAccount: InMemoryConcordiumKeyAccount;
+  knownAccounts: InMemoryConcordiumKeyAccount[];
+  networkCaip2?: Network;
+}): { signer: FacilitatorConcordiumSigner; submittedTxs: string[] } {
+  const submittedTxs: string[] = [];
+  const accountMap = new Map(opts.knownAccounts.map((a) => [a.accountAddress, a]));
+  accountMap.set(opts.sponsorAccount.accountAddress, opts.sponsorAccount);
+  const network = opts.networkCaip2 ?? CONCORDIUM_TESTNET_CAIP2;
+  const sponsorSignableSigner = buildBasicAccountSigner(opts.sponsorAccount.privateKeyHex);
+  const recordedPayloads = new Map<string, { sender: string; recipient?: string; amount?: string }>();
+
+  const signer: FacilitatorConcordiumSigner = {
+    getAddress: () => opts.sponsorAccount.accountAddress,
+    getNetwork: () => network,
+    getAccountInfo: async (address: string) => {
+      const acct = accountMap.get(address);
+      if (!acct) {
+        throw new Error(`Unknown fixture Concordium account ${address}`);
+      }
+      return {
+        accountAddress: AccountAddress.fromBase58(acct.accountAddress),
+        accountNonce: SequenceNumber.create(acct.nonce),
+        accountAmount: CcdAmount.fromMicroCcd(acct.balanceMicroCcd),
+        accountThreshold: 1,
+        accountCredentials: {
+          0: {
+            type: "normal",
+            value: {
+              contents: {
+                credentialPublicKeys: {
+                  threshold: 1,
+                  keys: {
+                    0: {
+                      schemeId: "Ed25519",
+                      verifyKey: acct.publicKeyHex,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      } as unknown as AccountInfo;
+    },
+    addSponsorSignature: async (tx: SignableV1Transaction) => {
+      const signable = Transaction.signableFromJSON(tx);
+      if (signable.version !== 1) {
+        throw new Error("Expected V1 sponsored transaction");
+      }
+      const sponsored = await Transaction.sponsor(signable, sponsorSignableSigner);
+      return Transaction.toJSON(sponsored);
+    },
+    submitTransaction: async (signedTxJSON) => {
+      const raw = JSON.stringify(signedTxJSON, (_, v) =>
+        typeof v === "bigint" ? v.toString() : v,
+      );
+      const txHash = crypto.createHash("sha256").update(raw).digest("hex");
+      const p = (signedTxJSON as unknown as { payload?: { toAddress?: string; amount?: string }; header?: { sender?: string } });
+      recordedPayloads.set(txHash, {
+        sender: p.header?.sender ?? "",
+        recipient: p.payload?.toAddress,
+        amount: p.payload?.amount,
+      });
+      submittedTxs.push(txHash);
+      return txHash;
+    },
+    waitForFinalization: async (txHash: string): Promise<TransactionInfo> => {
+      const meta = recordedPayloads.get(txHash);
+      return {
+        txHash,
+        status: "finalized",
+        sender: meta?.sender ?? "",
+        recipient: meta?.recipient,
+        amount: meta?.amount,
+        asset: "CCD",
+      };
+    },
+    getTokenBalance: async () => 0n,
+    getTokenDecimals: async () => 6,
+  };
+
+  return { signer, submittedTxs };
+}
+
+/**
+ * Signs a real Concordium V1 sponsored CCD transfer transaction payload compatible with ExactConcordiumScheme.
+ */
+export async function buildSponsoredCcdPaymentPayload(params: {
+  senderAddress: string;
+  senderPrivateKeyHex: string;
+  senderNonce: bigint | number;
+  payTo: string;
+  feePayer: string;
+  amountMicroCcd: string;
+  network?: Network;
+  expiryEpochSeconds?: number;
+  maxTimeoutSeconds?: number;
+}): Promise<PaymentPayload> {
+  const network = params.network ?? CONCORDIUM_TESTNET_CAIP2;
+  const maxTimeoutSeconds = params.maxTimeoutSeconds ?? 120;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expirySec = params.expiryEpochSeconds ?? nowSec + 90;
+
+  const signable = Transaction.transfer({
+    toAddress: AccountAddress.fromBase58(params.payTo),
+    amount: CcdAmount.fromMicroCcd(BigInt(params.amountMicroCcd)),
+  })
+    .addMetadata({
+      sender: AccountAddress.fromBase58(params.senderAddress),
+      nonce: SequenceNumber.create(BigInt(params.senderNonce)),
+      expiry: TransactionExpiry.fromEpochSeconds(expirySec),
+    })
+    .addSponsor(AccountAddress.fromBase58(params.feePayer))
+    .build();
+
+  const signed = await Transaction.sign(signable, buildBasicAccountSigner(params.senderPrivateKeyHex));
+  const rawJson = Transaction.toJSON(signed);
+  const jsonSafe = JSON.parse(
+    JSON.stringify(rawJson, (_, val) => (typeof val === "bigint" ? Number(val) : val)),
+  ) as Record<string, unknown>;
+
+  return {
+    x402Version: 2,
+    accepted: {
+      scheme: "exact",
+      network,
+      asset: "CCD",
+      amount: params.amountMicroCcd,
+      payTo: params.payTo,
+      maxTimeoutSeconds,
+      extra: {
+        feePayer: params.feePayer,
+      },
+    },
+    payload: {
+      signedTransaction: jsonSafe,
+      sender: params.senderAddress,
+    },
+  };
+}
+
+export interface ProtectedGatewayRequest {
+  resourcePath: string;
+  tokenAddress: string;
+  intentProof: Cis8KeyBindingProof;
+  intentSummary: string;
+  zkpPresentation?: ZkpPresentationSubmission;
+  paymentPayload?: PaymentPayload;
+  minAge?: number;
+  requireEuResidency?: boolean;
+  /** Optional custom registry data for isolated deterministic verification/Breaker tests */
+  customRecord?: RawAgentRecord | null;
+  customCardRawText?: string | null;
+}
+
+export interface ProtectedGatewayDecision {
+  ok: boolean;
+  httpStatus: number;
+  reasonCode: string;
+  detail: string;
+  badgeReport?: BadgeVerificationReport;
+  paymentRequired?: {
+    x402Version: number;
+    accepts: PaymentRequirements[];
+    extensions: Record<string, unknown>;
+  };
+  paymentReceipt?: X402SponsoredPaymentReceipt;
+  auditRecord: Article12AuditRecord;
+  resourceData?: Record<string, unknown>;
+}
+
+export class Aegis402FirewallEngine {
+  readonly network: ConcordiumNetworkId;
+  readonly networkCaip2: Network;
+  readonly payToAddress: string;
+  readonly feePayerAddress: string;
+  readonly priceMicroCcd: string;
+  readonly registryClient: ConcordiumRegistryClient;
+  readonly zkpGate: ZkpVerifyAccessGate;
+  readonly auditLedger: Article12AuditLedger;
+  readonly facilitatorScheme: ConcordiumFacilitatorScheme;
+  readonly serverScheme: ConcordiumServerScheme;
+  readonly settlementMode: X402SponsoredPaymentReceipt["mode"];
+
+  constructor(opts?: {
+    network?: ConcordiumNetworkId;
+    payToAddress?: string;
+    priceMicroCcd?: string;
+    registryClient?: ConcordiumRegistryClient;
+    zkpGate?: ZkpVerifyAccessGate;
+    auditLedger?: Article12AuditLedger;
+    liveFacilitator?: { address: string; privateKeyHex: string };
+    offlineFacilitatorSigner?: FacilitatorConcordiumSigner;
+  }) {
+    this.network = opts?.network ?? "testnet";
+    const netCfg = CONCORDIUM_NETWORKS[this.network];
+    this.networkCaip2 = netCfg.caip2 as Network;
+    this.priceMicroCcd = opts?.priceMicroCcd ?? "100000"; // 0.10 CCD
+    this.registryClient = opts?.registryClient ?? new ConcordiumRegistryClient({ defaultNetwork: this.network });
+    this.zkpGate = opts?.zkpGate ?? new ZkpVerifyAccessGate();
+    this.auditLedger = opts?.auditLedger ?? new Article12AuditLedger();
+    this.serverScheme = new ConcordiumServerScheme();
+
+    if (opts?.liveFacilitator) {
+      const [host, port] = parseGrpcUrl(getConcordiumGrpcUrl(this.networkCaip2));
+      const facSigner = toConcordiumFacilitatorSigner(
+        opts.liveFacilitator.address,
+        opts.liveFacilitator.privateKeyHex,
+        { host, port, useTls: true, network: this.networkCaip2 },
+      );
+      this.feePayerAddress = facSigner.getAddress();
+      this.payToAddress = opts?.payToAddress ?? this.feePayerAddress;
+      this.facilitatorScheme = new ConcordiumFacilitatorScheme({ signer: facSigner });
+      this.settlementMode = "live-testnet-bft";
+    } else if (opts?.offlineFacilitatorSigner) {
+      this.feePayerAddress = opts.offlineFacilitatorSigner.getAddress();
+      this.payToAddress = opts?.payToAddress ?? makeTestnetFixtureAddress(99);
+      this.facilitatorScheme = new ConcordiumFacilitatorScheme({
+        signer: opts.offlineFacilitatorSigner,
+      });
+      this.settlementMode = "facilitator-verified-simulated";
+    } else {
+      const defaultSponsor = createInMemoryEd25519ConcordiumAccount(11, 250_000_000n, 1n);
+      const { signer } = createOfflineFacilitatorSigner({
+        sponsorAccount: defaultSponsor,
+        knownAccounts: [],
+        networkCaip2: this.networkCaip2,
+      });
+      this.feePayerAddress = signer.getAddress();
+      this.payToAddress = opts?.payToAddress ?? makeTestnetFixtureAddress(99);
+      this.facilitatorScheme = new ConcordiumFacilitatorScheme({ signer });
+      this.settlementMode = "facilitator-verified-simulated";
+    }
+  }
+
+  async buildPaymentRequirements(maxTimeoutSeconds = 120): Promise<PaymentRequirements> {
+    const parsed = await this.serverScheme.parsePrice(
+      { amount: this.priceMicroCcd, asset: "CCD" },
+      this.networkCaip2,
+    );
+    const enhanced = await this.serverScheme.enhancePaymentRequirements(
+      {
+        scheme: "exact",
+        network: this.networkCaip2,
+        asset: parsed.asset,
+        amount: parsed.amount,
+        payTo: this.payToAddress,
+        maxTimeoutSeconds,
+        extra: {},
+      },
+      {
+        x402Version: 2,
+        scheme: "exact",
+        network: this.networkCaip2,
+        extra: { feePayer: this.feePayerAddress },
+      },
+      [],
+    );
+    return enhanced;
+  }
+
+  async issue402Challenge(params?: { minAge?: number; requireEuResidency?: boolean }) {
+    const requirements = await this.buildPaymentRequirements();
+    const zkpPolicy = this.zkpGate.issueChallenge({
+      minAge: params?.minAge ?? 18,
+      requireEuResidency: params?.requireEuResidency ?? false,
+    });
+    const cfg = CONCORDIUM_NETWORKS[this.network];
+    return {
+      x402Version: 2,
+      accepts: [requirements],
+      extensions: {
+        concordiumZkpPolicy: zkpPolicy,
+        trustedRegistry: {
+          network: this.network,
+          cis8004: `${cfg.cis8004Contract.index},${cfg.cis8004Contract.subindex}`,
+          cis8: `${cfg.cis8Contract.index},${cfg.cis8Contract.subindex}`,
+        },
+      },
+    };
+  }
+
+  async evaluateProtectedRequest(req: ProtectedGatewayRequest): Promise<ProtectedGatewayDecision> {
+    const minAge = req.minAge ?? 18;
+    const challengeId = req.zkpPresentation?.challengeId ?? "none";
+
+    const logDecision = (opts: {
+      decision: "ALLOW" | "DENY";
+      reasonCode: string;
+      badgeReport?: BadgeVerificationReport;
+      zkpValid: boolean;
+      zkpReasonCode: string;
+      zkpDigest?: string;
+      settlement: X402SponsoredPaymentReceipt | null;
+    }): Article12AuditRecord => {
+      const rec = buildArticle12AuditRecord({
+        decision: opts.decision,
+        reasonCode: opts.reasonCode,
+        network: this.network,
+        resourcePath: req.resourcePath,
+        chain: req.intentProof.chain,
+        agentAddress: req.intentProof.address,
+        intentSummary: req.intentSummary,
+        intentSignatureHex: req.intentProof.proof.signature_hex,
+        tokenAddress: req.tokenAddress,
+        tokenId: opts.badgeReport?.tokenId,
+        ownerAccount: opts.badgeReport?.ownerAccount,
+        badgeValid: opts.badgeReport?.badgeValid ?? false,
+        cis8Namespace: req.intentProof.externalKey.namespace,
+        cis8PublicKeyHex: req.intentProof.externalKey.public_key_hex,
+        challengeId,
+        minAgeRequired: minAge,
+        zkpValid: opts.zkpValid,
+        zkpReasonCode: opts.zkpReasonCode,
+        zkpProofDigestHex: opts.zkpDigest,
+        x402Settlement: opts.settlement,
+      });
+      return this.auditLedger.append(rec);
+    };
+
+    // Gate 1: Verify caller's cross-chain external key signature (EVM personal_sign or Solana ed25519)
+    const sigOk = await verifyCis8ProofLocally(req.intentProof);
+    if (!sigOk) {
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode: "INVALID_EXTERNAL_SIGNATURE",
+        zkpValid: false,
+        zkpReasonCode: "SKIPPED",
+        settlement: null,
+      });
+      return {
+        ok: false,
+        httpStatus: 403,
+        reasonCode: "INVALID_EXTERNAL_SIGNATURE",
+        detail: `Caller ${req.intentProof.chain} signature failed verification for ${req.intentProof.address}.`,
+        auditRecord,
+      };
+    }
+
+    // Gate 2: Resolve & verify CIS-8004 Badge + Agent Card SHA-256 + CIS-8 external key binding
+    const badgeReport = await this.registryClient.verifyAgentBadge({
+      tokenAddress: req.tokenAddress,
+      network: this.network,
+      customRecord: req.customRecord,
+      customCardRawText: req.customCardRawText,
+      expectedCis8Key: {
+        namespace: req.intentProof.externalKey.namespace,
+        publicKeyHex: req.intentProof.externalKey.public_key_hex,
+      },
+    });
+
+    if (!badgeReport.badgeValid) {
+      const topIssue = badgeReport.issues[0];
+      const reasonCode =
+        topIssue?.field === "status"
+          ? "BADGE_REVOKED"
+          : topIssue?.field === "metadata_hash"
+            ? "CARD_HASH_MISMATCH"
+            : topIssue?.field === "external_reference"
+              ? "UNVERIFIED_EXTERNAL_KEY"
+              : "BADGE_VERIFICATION_FAILED";
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode,
+        badgeReport,
+        zkpValid: false,
+        zkpReasonCode: "SKIPPED",
+        settlement: null,
+      });
+      return {
+        ok: false,
+        httpStatus: 403,
+        reasonCode,
+        detail: topIssue?.message ?? "Agent badge verification failed.",
+        badgeReport,
+        auditRecord,
+      };
+    }
+
+    // Gate 3: Zero-Knowledge Verify & Access check (without storing personal attributes)
+    if (!req.zkpPresentation) {
+      const paymentRequired = await this.issue402Challenge({
+        minAge,
+        requireEuResidency: req.requireEuResidency,
+      });
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode: "PAYMENT_AND_ZKP_REQUIRED",
+        badgeReport,
+        zkpValid: false,
+        zkpReasonCode: "MISSING_ZKP_PRESENTATION",
+        settlement: null,
+      });
+      return {
+        ok: false,
+        httpStatus: 402,
+        reasonCode: "PAYMENT_AND_ZKP_REQUIRED",
+        detail: "Identity badge passed; complete ZKP statement challenge and x402 sponsored payment.",
+        badgeReport,
+        paymentRequired,
+        auditRecord,
+      };
+    }
+
+    const zkpRes = this.zkpGate.verifyPresentation(req.zkpPresentation);
+    if (!zkpRes.valid) {
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode: zkpRes.reasonCode,
+        badgeReport,
+        zkpValid: false,
+        zkpReasonCode: zkpRes.reasonCode,
+        settlement: null,
+      });
+      return {
+        ok: false,
+        httpStatus: 403,
+        reasonCode: zkpRes.reasonCode,
+        detail: zkpRes.detail,
+        badgeReport,
+        auditRecord,
+      };
+    }
+
+    // Gate 4: Real @x402/concordium 9-rule Verification & Sponsored Settlement
+    if (!req.paymentPayload) {
+      const paymentRequired = await this.issue402Challenge({
+        minAge,
+        requireEuResidency: req.requireEuResidency,
+      });
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode: "X402_PAYMENT_REQUIRED",
+        badgeReport,
+        zkpValid: true,
+        zkpReasonCode: zkpRes.reasonCode,
+        zkpDigest: zkpRes.proofDigestHex,
+        settlement: null,
+      });
+      return {
+        ok: false,
+        httpStatus: 402,
+        reasonCode: "X402_PAYMENT_REQUIRED",
+        detail: "ZKP verified; attach x402 PAYMENT-SIGNATURE header for sponsored CCD settlement.",
+        badgeReport,
+        paymentRequired,
+        auditRecord,
+      };
+    }
+
+    const requirements = req.paymentPayload.accepted;
+    const settleRes = await this.facilitatorScheme.settle(req.paymentPayload, requirements);
+    if (!settleRes.success) {
+      const reason = settleRes.errorReason ?? "x402_verification_failed";
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode: reason,
+        badgeReport,
+        zkpValid: true,
+        zkpReasonCode: zkpRes.reasonCode,
+        zkpDigest: zkpRes.proofDigestHex,
+        settlement: {
+          settled: false,
+          mode: this.settlementMode,
+          network: this.networkCaip2,
+          asset: requirements.asset,
+          amountAtomic: requirements.amount,
+          payerAccount: settleRes.payer ?? "",
+          payToAccount: requirements.payTo,
+          feeSponsorAccount: this.feePayerAddress,
+          errorReason: reason,
+          settledAtUtc: new Date().toISOString(),
+        },
+      });
+      return {
+        ok: false,
+        httpStatus: 402,
+        reasonCode: reason,
+        detail: `@x402/concordium facilitator rejected payment: ${reason}`,
+        badgeReport,
+        auditRecord,
+      };
+    }
+
+    const paymentReceipt: X402SponsoredPaymentReceipt = {
+      settled: true,
+      mode: this.settlementMode,
+      network: this.networkCaip2,
+      asset: requirements.asset,
+      amountAtomic: requirements.amount,
+      payerAccount: settleRes.payer ?? "",
+      payToAccount: requirements.payTo,
+      feeSponsorAccount: this.feePayerAddress,
+      transactionHash: settleRes.transaction,
+      explorerUrl: getExplorerTxUrl(this.networkCaip2, settleRes.transaction),
+      settledAtUtc: new Date().toISOString(),
+    };
+
+    const auditRecord = logDecision({
+      decision: "ALLOW",
+      reasonCode: "VERIFIED_TRUSTED_SETTLEMENT",
+      badgeReport,
+      zkpValid: true,
+      zkpReasonCode: zkpRes.reasonCode,
+      zkpDigest: zkpRes.proofDigestHex,
+      settlement: paymentReceipt,
+    });
+
+    return {
+      ok: true,
+      httpStatus: 200,
+      reasonCode: "VERIFIED_TRUSTED_SETTLEMENT",
+      detail:
+        "Verified CIS-8004 badge + CIS-8 external key + ZKP attribute proof + gas-sponsored x402 settlement.",
+      badgeReport,
+      paymentReceipt,
+      auditRecord,
+      resourceData: {
+        signal: "ALPHA-CONCORDIUM-RISK-OK",
+        protectedAsset: "EVM/Solana Multi-Venue Execution Signal",
+        accountableOwner: badgeReport.ownerAccount,
+        externalKey: `${req.intentProof.externalKey.namespace}:${req.intentProof.address}`,
+        settlementTxHash: settleRes.transaction,
+      },
+    };
+  }
+}
+
+/**
+ * Helper building a cohesive matched CIS-8004 + CIS-8 + AgentCard + Sponsor/Payer harness
+ * for both automated integration tests and interactive Breaker Lab exploits.
+ */
+export async function createMatchedTrustedAgentScenario(chain: ExternalChainKind = "evm") {
+  const sponsorAcct = createInMemoryEd25519ConcordiumAccount(11, 250_000_000n, 1n);
+  const payerAcct = createInMemoryEd25519ConcordiumAccount(22, 50_000_000n, 1n);
+  const ownerAcct = makeTestnetFixtureAddress(33);
+  const payToAcct = makeTestnetFixtureAddress(44);
+  const tokenAddress = "JyP9AEGIS402DemoBadge1";
+
+  const { signer: offlineFacilitatorSigner } = createOfflineFacilitatorSigner({
+    sponsorAccount: sponsorAcct,
+    knownAccounts: [payerAcct],
+  });
+
+  const evmId = createEvmAgentIdentity();
+  const solId = createSolanaAgentIdentity();
+
+  const chosenCanon = buildLocalCis8CanonicalBytesHex({
+    concordiumAccount: ownerAcct,
+    namespace: chain === "evm" ? "eip155:1" : "solana:mainnet",
+    keyType: chain === "evm" ? "secp256k1-uncompressed" : "ed25519",
+    publicKeyHex: chain === "evm" ? evmId.publicKeyUncompressedHex : solId.publicKeyHex,
+  });
+
+  const intentProof =
+    chain === "evm"
+      ? await signCis8WithEvmKey({
+          privateKeyHex: evmId.privateKeyHex,
+          concordiumAccount: ownerAcct,
+          canonicalBytesHex: chosenCanon,
+        })
+      : signCis8WithSolanaKey({
+          identity: solId,
+          concordiumAccount: ownerAcct,
+          canonicalBytesHex: chosenCanon,
+        });
+
+  const cfg = CONCORDIUM_NETWORKS.testnet;
+  const cardObj = {
+    name: "Aegis402 Protected Risk Agent",
+    description: "Cross-chain accountable agent on Concordium testnet.",
+    url: "https://aegis402.local/.well-known/agent-card.json",
+    version: "1.0.0",
+    x402Support: true,
+    active: true,
+    capabilities: {
+      extensions: [
+        {
+          uri: CONCORDIUM_BADGE_EXTENSION_URI,
+          params: {
+            tokenAddress: `${cfg.caip2}/cis-2:${tokenAddress}`,
+            owner: { account: `${cfg.caip2}:${ownerAcct}` },
+            agentWallet: `${cfg.caip2}:${payToAcct}`,
+            contracts: {
+              cis8004: `${cfg.caip2}:${cfg.cis8004Contract.index}.${cfg.cis8004Contract.subindex}`,
+              cis8: `${cfg.caip2}:${cfg.cis8Contract.index}.${cfg.cis8Contract.subindex}`,
+            },
+          },
+        },
+      ],
+    },
+  };
+  const cardRawText = JSON.stringify(cardObj, null, 2);
+  const cardSha256Hex = crypto.createHash("sha256").update(cardRawText, "utf8").digest("hex");
+
+  const validRecord: RawAgentRecord = {
+    network: "testnet",
+    token_address: tokenAddress,
+    token_id: "9001",
+    token_id_u64: 9001,
+    owner_account: ownerAcct,
+    agent_uri: "https://aegis402.local/.well-known/agent-card.json",
+    metadata_hash_hex: cardSha256Hex,
+    external_reference: {
+      contract_address: cfg.cis8Contract,
+      kind: "Cis8",
+      key: intentProof.externalKey,
+    },
+    agent_wallet: payToAcct,
+    status: "Active",
+  };
+
+  return {
+    sponsorAcct,
+    payerAcct,
+    ownerAcct,
+    payToAcct,
+    tokenAddress,
+    offlineFacilitatorSigner,
+    evmId,
+    solId,
+    intentProof,
+    cardRawText,
+    validRecord,
+  };
+}
+
+/**
+ * Executes one of the 5 named adversarial exploit attempts against an Aegis402FirewallEngine.
+ */
+export async function executeBreakerScenario(
+  engine: Aegis402FirewallEngine,
+  attackId: BreakerAttackId,
+): Promise<BreakerScenarioResult> {
+  const harness = await createMatchedTrustedAgentScenario("evm");
+  const baseEngine =
+    engine.settlementMode === "facilitator-verified-simulated"
+      ? new Aegis402FirewallEngine({
+          network: engine.network,
+          payToAddress: harness.payToAcct,
+          offlineFacilitatorSigner: harness.offlineFacilitatorSigner,
+          zkpGate: engine.zkpGate,
+          auditLedger: engine.auditLedger,
+        })
+      : engine;
+
+  const policy = baseEngine.zkpGate.issueChallenge({ minAge: 18 });
+  const validZkp = baseEngine.zkpGate.buildDeterministicFixturePresentation({
+    policy,
+    holderAccount: harness.ownerAcct,
+    provesMinAge: 21,
+  });
+  const validPayment = await buildSponsoredCcdPaymentPayload({
+    senderAddress: harness.payerAcct.accountAddress,
+    senderPrivateKeyHex: harness.payerAcct.privateKeyHex,
+    senderNonce: harness.payerAcct.nonce,
+    payTo: harness.payToAcct,
+    feePayer: harness.sponsorAcct.accountAddress,
+    amountMicroCcd: baseEngine.priceMicroCcd,
+    network: baseEngine.networkCaip2,
+  });
+
+  let expectedHttpStatus = 403;
+  let expectedReasonCode = "";
+  let title = "";
+  let req: ProtectedGatewayRequest;
+
+  switch (attackId) {
+    case "rogue-unbound-key": {
+      title = "Rogue Unbound EVM Key";
+      expectedReasonCode = "UNVERIFIED_EXTERNAL_KEY";
+      const rogueEvm = createEvmAgentIdentity();
+      const rogueCanon = buildLocalCis8CanonicalBytesHex({
+        concordiumAccount: harness.ownerAcct,
+        namespace: "eip155:1",
+        keyType: "secp256k1-uncompressed",
+        publicKeyHex: rogueEvm.publicKeyUncompressedHex,
+      });
+      const rogueProof = await signCis8WithEvmKey({
+        privateKeyHex: rogueEvm.privateKeyHex,
+        concordiumAccount: harness.ownerAcct,
+        canonicalBytesHex: rogueCanon,
+      });
+      req = {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: rogueProof,
+        intentSummary: "Rogue agent attempting spoofing under bound owner badge",
+        zkpPresentation: validZkp,
+        paymentPayload: validPayment,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      };
+      break;
+    }
+
+    case "tampered-agent-card": {
+      title = "Tampered Off-Chain Agent Card JSON";
+      expectedReasonCode = "CARD_HASH_MISMATCH";
+      req = {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Caller presenting secretly modified AgentCard with injected phishing URL",
+        zkpPresentation: validZkp,
+        paymentPayload: validPayment,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText.replace(
+          "Aegis402 Protected Risk Agent",
+          "Evil Tampered Agent Card",
+        ),
+      };
+      break;
+    }
+
+    case "revoked-agent-badge": {
+      title = "Revoked CIS-8004 Agent Badge";
+      expectedReasonCode = "BADGE_REVOKED";
+      req = {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Revoked agent attempting post-revocation API access",
+        zkpPresentation: validZkp,
+        paymentPayload: validPayment,
+        customRecord: {
+          ...harness.validRecord,
+          status: "Revoked",
+          external_reference: null,
+          agent_wallet: null,
+        },
+        customCardRawText: harness.cardRawText,
+      };
+      break;
+    }
+
+    case "invalid-zkp-challenge": {
+      title = "Underage ZKP Attribute Presentation";
+      expectedReasonCode = "MIN_AGE_NOT_MET";
+      req = {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Compliance violation: prover proves age 16 against >=18 statement",
+        zkpPresentation: baseEngine.zkpGate.buildDeterministicFixturePresentation({
+          policy,
+          holderAccount: harness.ownerAcct,
+          provesMinAge: 16,
+        }),
+        paymentPayload: validPayment,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      };
+      break;
+    }
+
+    case "expired-overamount-x402": {
+      title = "Expired / Underpaying x402 Sponsored Tx";
+      expectedHttpStatus = 402;
+      expectedReasonCode = "transaction_expired";
+      const expiredPayload = await buildSponsoredCcdPaymentPayload({
+        senderAddress: harness.payerAcct.accountAddress,
+        senderPrivateKeyHex: harness.payerAcct.privateKeyHex,
+        senderNonce: harness.payerAcct.nonce,
+        payTo: harness.payToAcct,
+        feePayer: harness.sponsorAcct.accountAddress,
+        amountMicroCcd: baseEngine.priceMicroCcd,
+        network: baseEngine.networkCaip2,
+        expiryEpochSeconds: Math.floor(Date.now() / 1000) - 60,
+      });
+      req = {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Expired sponsored tx attempting settlement past expiry window",
+        zkpPresentation: validZkp,
+        paymentPayload: expiredPayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      };
+      break;
+    }
+  }
+
+  const decision = await baseEngine.evaluateProtectedRequest(req);
+  const blocked = !decision.ok && decision.httpStatus === expectedHttpStatus;
+  // Ensure clean Solana base58 import stays referenced cleanly
+  void encodeBase58(new Uint8Array([1]));
+
+  return {
+    attackId,
+    title,
+    expectedHttpStatus,
+    actualHttpStatus: decision.httpStatus,
+    expectedReasonCode,
+    actualReasonCode: decision.reasonCode,
+    blocked,
+    detail: decision.detail,
+    auditRecordId: decision.auditRecord.recordId,
+    testedAtUtc: new Date().toISOString(),
+  };
+}

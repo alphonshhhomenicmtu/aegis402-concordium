@@ -1,0 +1,341 @@
+import crypto from "node:crypto";
+import express from "express";
+import {
+  Aegis402FirewallEngine,
+  buildLocalCis8CanonicalBytesHex,
+  buildSponsoredCcdPaymentPayload,
+  CONCORDIUM_BADGE_EXTENSION_URI,
+  CONCORDIUM_NETWORKS,
+  ConcordiumChainClient,
+  ConcordiumRegistryClient,
+  createMatchedTrustedAgentScenario,
+  executeBreakerScenario,
+  signCis8WithEvmKey,
+  signCis8WithSolanaKey,
+  type BreakerAttackId,
+  type ProtectedGatewayRequest,
+} from "@aegis402/core";
+import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+
+export interface GatewayAppDeps {
+  engine?: Aegis402FirewallEngine;
+  chainClient?: ConcordiumChainClient;
+}
+
+export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
+  const engine = deps.engine ?? new Aegis402FirewallEngine({ network: "testnet" });
+  const registry = engine.registryClient;
+  const chainClient = deps.chainClient ?? new ConcordiumChainClient(engine.network);
+
+  const app = express();
+  app.use(express.json({ limit: "1mb" }));
+
+  app.get("/health", (_req, res) => {
+    res.json({
+      ok: true,
+      service: "aegis402-gateway",
+      network: engine.network,
+      caip2: engine.networkCaip2,
+      settlementMode: engine.settlementMode,
+      cis8004: CONCORDIUM_NETWORKS[engine.network].cis8004Contract,
+      cis8: CONCORDIUM_NETWORKS[engine.network].cis8Contract,
+      feePayer: engine.feePayerAddress,
+    });
+  });
+
+  app.get("/.well-known/agent-card.json", (_req, res) => {
+    const cfg = CONCORDIUM_NETWORKS[engine.network];
+    const card = {
+      name: "Aegis402 Trusted Gateway",
+      description:
+        "Accountable cross-chain AI Agent firewall enforcing CIS-8004 badges, CIS-8 external keys, ZKP Verify & Access, and sponsored @x402/concordium payments.",
+      url: "http://localhost:4040/.well-known/agent-card.json",
+      version: "1.0.0",
+      x402Support: true,
+      active: true,
+      defaultInputModes: ["application/json"],
+      defaultOutputModes: ["application/json"],
+      skills: [
+        {
+          id: "aegis402-badge-gate",
+          name: "Cross-Chain Agent Trust Firewall",
+          description: "Validates CIS-8004, CIS-8 EVM/Solana signatures, ZKP age checks, and sponsored CCD settlement.",
+          tags: ["cis-8004", "cis-8", "x402", "zkp", "eu-ai-act"],
+        },
+      ],
+      capabilities: {
+        streaming: false,
+        pushNotifications: false,
+        extensions: [
+          {
+            uri: CONCORDIUM_BADGE_EXTENSION_URI,
+            description: "Verified by Concordium badge extension",
+            required: false,
+            params: {
+              tokenAddress: `${cfg.caip2}/cis-2:JyP9YMpZiLonUUpnUG9Xc`,
+              contracts: {
+                cis8004: `${cfg.caip2}:${cfg.cis8004Contract.index}.${cfg.cis8004Contract.subindex}`,
+                cis8: `${cfg.caip2}:${cfg.cis8Contract.index}.${cfg.cis8Contract.subindex}`,
+              },
+            },
+          },
+        ],
+      },
+    };
+    const raw = JSON.stringify(card, null, 2);
+    const sha256Hex = crypto.createHash("sha256").update(raw, "utf8").digest("hex");
+    res.setHeader("x-aegis402-card-sha256", sha256Hex);
+    res.type("application/json").send(raw);
+  });
+
+  app.get("/api/verify-badge", async (req, res) => {
+    const tokenAddress = String(req.query.tokenAddress ?? "").trim();
+    const network = (String(req.query.network ?? engine.network).trim() || engine.network) as
+      | "testnet"
+      | "mainnet"
+      | "devnet";
+    if (!tokenAddress) {
+      res.status(400).json({ error: "tokenAddress query parameter is required" });
+      return;
+    }
+    try {
+      const report = await registry.verifyAgentBadge({ tokenAddress, network });
+      res.json(report);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  app.get("/api/chain-snapshot", async (_req, res) => {
+    try {
+      const snapshot = await chainClient.queryLiveChainSnapshot();
+      res.json(snapshot);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  app.post("/api/zkp/challenge", (req, res) => {
+    const minAge = typeof req.body?.minAge === "number" ? req.body.minAge : 18;
+    const requireEuResidency = Boolean(req.body?.requireEuResidency);
+    const policy = engine.zkpGate.issueChallenge({ minAge, requireEuResidency });
+    res.json(policy);
+  });
+
+  // Standard x402 resource discovery on GET without headers -> 402 Payment Required
+  app.get("/api/protected/alpha-signal", async (_req, res) => {
+    const challenge = await engine.issue402Challenge({ minAge: 18 });
+    res.setHeader(
+      "PAYMENT-REQUIRED",
+      Buffer.from(JSON.stringify(challenge), "utf8").toString("base64"),
+    );
+    res.status(402).json({
+      ok: false,
+      reasonCode: "PAYMENT_AND_ZKP_REQUIRED",
+      ...challenge,
+    });
+  });
+
+  app.post("/api/protected/alpha-signal", async (req, res) => {
+    const body = req.body as ProtectedGatewayRequest;
+    if (!body?.tokenAddress || !body?.intentProof) {
+      res.status(400).json({
+        ok: false,
+        reasonCode: "INVALID_REQUEST",
+        error: "tokenAddress and intentProof are required",
+      });
+      return;
+    }
+    const decision = await engine.evaluateProtectedRequest({
+      ...body,
+      resourcePath: "/api/protected/alpha-signal",
+    });
+    if (decision.paymentRequired) {
+      res.setHeader(
+        "PAYMENT-REQUIRED",
+        Buffer.from(JSON.stringify(decision.paymentRequired), "utf8").toString("base64"),
+      );
+    }
+    if (decision.paymentReceipt?.settled) {
+      res.setHeader(
+        "PAYMENT-RESPONSE",
+        Buffer.from(JSON.stringify(decision.paymentReceipt), "utf8").toString("base64"),
+      );
+    }
+    res.status(decision.httpStatus).json({
+      ok: decision.ok,
+      httpStatus: decision.httpStatus,
+      reasonCode: decision.reasonCode,
+      detail: decision.detail,
+      badgeReport: decision.badgeReport,
+      payment: decision.paymentReceipt,
+      paymentRequired: decision.paymentRequired,
+      data: decision.resourceData,
+      auditRecordId: decision.auditRecord.recordId,
+    });
+  });
+
+  // Guided demo endpoint for UI: inspects real Testnet badge (or matched scenario), runs ZKP + sponsored x402 flow
+  app.post("/api/demo/sponsored-call", async (req, res) => {
+    const requestedBadge = String(req.body?.tokenAddress ?? "").trim();
+    const chain = req.body?.chain === "solana" ? "solana" : "evm";
+    const minAge = typeof req.body?.minAge === "number" ? req.body.minAge : 18;
+
+    const harness = await createMatchedTrustedAgentScenario(chain);
+    const localEngine = new Aegis402FirewallEngine({
+      network: engine.network,
+      payToAddress: harness.payToAcct,
+      offlineFacilitatorSigner: harness.offlineFacilitatorSigner,
+      zkpGate: engine.zkpGate,
+      auditLedger: engine.auditLedger,
+    });
+
+    // If caller asked for a live Testnet badge other than dummy, inspect it on Testnet too
+    let liveTestnetInspection = null;
+    if (requestedBadge && requestedBadge !== harness.tokenAddress) {
+      try {
+        liveTestnetInspection = await registry.verifyAgentBadge({
+          tokenAddress: requestedBadge,
+          network: engine.network,
+        });
+      } catch {
+        liveTestnetInspection = null;
+      }
+    }
+
+    const challenge = localEngine.zkpGate.issueChallenge({ minAge });
+    const zkpPresentation = localEngine.zkpGate.buildDeterministicFixturePresentation({
+      policy: challenge,
+      holderAccount: harness.ownerAcct,
+      provesMinAge: minAge,
+    });
+    const canon = buildLocalCis8CanonicalBytesHex({
+      concordiumAccount: harness.ownerAcct,
+      namespace: chain === "evm" ? "eip155:1" : "solana:mainnet",
+      keyType: chain === "evm" ? "secp256k1-uncompressed" : "ed25519",
+      publicKeyHex:
+        chain === "evm" ? harness.evmId.publicKeyUncompressedHex : harness.solId.publicKeyHex,
+    });
+    const intentProof =
+      chain === "evm"
+        ? await signCis8WithEvmKey({
+            privateKeyHex: harness.evmId.privateKeyHex,
+            concordiumAccount: harness.ownerAcct,
+            canonicalBytesHex: canon,
+          })
+        : signCis8WithSolanaKey({
+            identity: harness.solId,
+            concordiumAccount: harness.ownerAcct,
+            canonicalBytesHex: canon,
+          });
+
+    const paymentPayload = await buildSponsoredCcdPaymentPayload({
+      senderAddress: harness.payerAcct.accountAddress,
+      senderPrivateKeyHex: harness.payerAcct.privateKeyHex,
+      senderNonce: harness.payerAcct.nonce,
+      payTo: harness.payToAcct,
+      feePayer: harness.sponsorAcct.accountAddress,
+      amountMicroCcd: localEngine.priceMicroCcd,
+      network: localEngine.networkCaip2,
+    });
+
+    const decision = await localEngine.evaluateProtectedRequest({
+      resourcePath: "/api/protected/alpha-signal",
+      tokenAddress: harness.tokenAddress,
+      intentProof,
+      intentSummary: `Cross-chain ${chain.toUpperCase()} agent x402 API request`,
+      zkpPresentation,
+      paymentPayload,
+      minAge,
+      customRecord: harness.validRecord,
+      customCardRawText: harness.cardRawText,
+    });
+
+    res.status(decision.httpStatus).json({
+      ok: decision.ok,
+      httpStatus: decision.httpStatus,
+      reasonCode: decision.reasonCode,
+      detail: decision.detail,
+      payment: decision.paymentReceipt,
+      data: decision.resourceData,
+      auditRecordId: decision.auditRecord.recordId,
+      liveTestnetInspection,
+    });
+  });
+
+  app.post("/api/breaker/run", async (req, res) => {
+    const attackId = String(req.body?.attackId ?? "") as BreakerAttackId;
+    const allowed: BreakerAttackId[] = [
+      "rogue-unbound-key",
+      "tampered-agent-card",
+      "revoked-agent-badge",
+      "invalid-zkp-challenge",
+      "expired-overamount-x402",
+    ];
+    if (!allowed.includes(attackId)) {
+      res.status(400).json({ error: `Unsupported attackId '${attackId}'` });
+      return;
+    }
+    const result = await executeBreakerScenario(engine, attackId);
+    res.json(result);
+  });
+
+  app.get("/api/audit", (_req, res) => {
+    res.json({
+      records: engine.auditLedger.list(100),
+    });
+  });
+
+  app.get("/api/audit/export", (_req, res) => {
+    const bundle = engine.auditLedger.exportBundleJson();
+    res.setHeader(
+      "content-disposition",
+      'attachment; filename="aegis402-eu-ai-act-art12-audit.json"',
+    );
+    res.json(bundle);
+  });
+
+  // x402 Facilitator REST endpoints backed directly by @x402/concordium ExactConcordiumScheme
+  app.get("/api/facilitator/supported", (_req, res) => {
+    res.json({
+      kinds: [
+        {
+          x402Version: 2,
+          scheme: engine.facilitatorScheme.scheme,
+          network: engine.networkCaip2,
+          extra: engine.facilitatorScheme.getExtra(engine.networkCaip2),
+        },
+      ],
+      extensions: ["concordium-zkp-verify-access"],
+      signers: {
+        "ccd:*": engine.facilitatorScheme.getSigners(engine.networkCaip2),
+      },
+    });
+  });
+
+  app.post("/api/facilitator/verify", async (req, res) => {
+    const { paymentPayload, paymentRequirements } = req.body as {
+      paymentPayload: PaymentPayload;
+      paymentRequirements: PaymentRequirements;
+    };
+    const result = await engine.facilitatorScheme.verify(paymentPayload, paymentRequirements);
+    res.json(result);
+  });
+
+  app.post("/api/facilitator/settle", async (req, res) => {
+    const { paymentPayload, paymentRequirements } = req.body as {
+      paymentPayload: PaymentPayload;
+      paymentRequirements: PaymentRequirements;
+    };
+    const result = await engine.facilitatorScheme.settle(paymentPayload, paymentRequirements);
+    res.json(result);
+  });
+
+  // Clean exported helpers reference check (used by CLI)
+  void ConcordiumRegistryClient;
+  return { app, engine, registry, chainClient };
+}
