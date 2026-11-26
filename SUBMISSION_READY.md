@@ -5,6 +5,8 @@
 - **Project Name**: **Aegis402 — Cross-Chain Trusted Agent Firewall & Sponsored x402 Gateway**
 - **GitHub Repository**: https://github.com/alphonshhhomenicmtu/aegis402-concordium
 - **Live Interactive Demo (GitHub Pages)**: https://alphonshhhomenicmtu.github.io/aegis402-concordium/
+- **1080p Demo Video (YouTube)**: https://www.youtube.com/watch?v=0UTSsZeiQyw
+- **1080p Demo Video Mirror (Google Drive)**: https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing
 - **Track**: Concordium Trusted Agents Hackathon (3M CCD Prize Pool + 75M CCD Grants Track)
 - **Tagline**: Accountable CIS-8004 & CIS-8 Identity, Zero-PII Verify & Access ZKP, and Gas-Sponsored `@x402/concordium` Settlement for EVM & Solana AI Agents.
 - **License**: Apache-2.0
@@ -78,6 +80,9 @@ Aegis402 is designed as foundational **Agentic Trust & Compliance Middleware** f
 ---
 
 ## 5. Demo Assets
+- **Live Interactive Demo (GitHub Pages)**: https://alphonshhhomenicmtu.github.io/aegis402-concordium/
+- **1080p Demo Video (YouTube, Public)**: https://www.youtube.com/watch?v=0UTSsZeiQyw (`https://youtu.be/0UTSsZeiQyw`)
+- **1080p Demo Video Mirror (Google Drive)**: https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing
 - **UI Screenshots**: `docs/screenshots/01-gateway-live-badge.png` through `04-article12-ledger.png`
-- **1080p Demo Video**: `demo-video/aegis402-demo-1080p.mp4` (rendered via `python3 demo-video/render_video.py`)
+- **Local Video Source**: `demo-video/aegis402-demo-1080p.mp4` (rendered via `python3 demo-video/render_video.py`)
 - **Turnkey Live Testnet Script**: `scripts/run-live-testnet-demo.ts`
