@@ -1,6 +1,7 @@
 # Aegis402 — Cross-Chain Trusted Agent Firewall & Sponsored x402 Gateway on Concordium
 
 **Live Interactive Console:** https://alphonshhhomenicmtu.github.io/aegis402-concordium/  
+**Technical & Grants Pitch Deck (PDF):** https://alphonshhhomenicmtu.github.io/aegis402-concordium/aegis402-grants-deck.pdf  
 **1080p Demo Video (YouTube):** https://www.youtube.com/watch?v=0UTSsZeiQyw  
 **Video Mirror (Google Drive):** https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing
 
