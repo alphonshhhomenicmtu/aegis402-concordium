@@ -3,9 +3,9 @@
 **Live Interactive Console:** https://alphonshhhomenicmtu.github.io/aegis402-concordium/  
 **Technical & Grants Pitch Deck (PDF):** https://alphonshhhomenicmtu.github.io/aegis402-concordium/aegis402-grants-deck.pdf  
 **Grants Milestone & KPI Annex:** [docs/GRANTS_MILESTONES.md](docs/GRANTS_MILESTONES.md)  
-**Earlier public demo (YouTube):** https://www.youtube.com/watch?v=0UTSsZeiQyw (oEmbed HTTP 200 on 2026-11-27)  
+**Public narrated demo (YouTube):** https://www.youtube.com/watch?v=muiGNDNXgh8  
 **Earlier public mirror (Google Drive):** https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing  
-**Current narrated cut (local upload):** [`demo-video/aegis402-demo-narrated-1080p.mp4`](demo-video/aegis402-demo-narrated-1080p.mp4). H.264 + AAC, 105.9 s, 5,134,600 bytes, probed 2026-11-27. An earlier local file, `demo-video/aegis402-demo-1080p.mp4`, is 23,783,491 bytes.
+**Current narrated cut:** [`demo-video/aegis402-demo-narrated-1080p.mp4`](demo-video/aegis402-demo-narrated-1080p.mp4). H.264 + AAC, 105.9 s, 5,134,600 bytes, probed 2026-11-27. Public YouTube: https://www.youtube.com/watch?v=muiGNDNXgh8. An earlier local file, `demo-video/aegis402-demo-1080p.mp4`, is 23,783,491 bytes and is not the submission video.
 
 Built for the **Concordium Trusted Agents Hackathon (Encode Club)** and the **75M CCD Grants Track**. The scripts target **Concordium Testnet (`ccd:4221332d34e1694168c2a0c0b3fd0f27`)**. The hackathon prize pool in the project plan is 3M CCD. The grants track is the separate 75M CCD program (about $200k in `SUBMISSION_READY.md`). Mainnet KPIs in that packet are a roadmap. They are not shipped settlements.
 

@@ -14,7 +14,7 @@ cd /Users/mac/GENAI/agent-earn/concordium/trusted-agents
 
 1. Badge `#1517` (`JyP9YMpZiLonUUpnUG9Xc`) is an Active CIS-8004 token whose agent URI is `erintipiter-pixel/trusted-agent-receipts`. It is not this repository. `npm run demo:live-testnet -- --dry-run` still queries that token. Do not cite it in `SUBMISSION_READY.md`, the video narration, or the portal.
 2. `demo-video/aegis402-demo-1080p.mp4` is 39.000 s, 1920x1080, 30 fps, 1170 frames, **one video stream, zero audio streams** (`ffprobe` on 2026-11-27). `demo-video/render_video.py` writes pictures only (`cv2.VideoWriter`, fourcc `mp4v`).
-3. `SUBMISSION_READY.md` has GitHub Pages, YouTube `0UTSsZeiQyw`, and a Drive mirror. It has no `https://ccdexplorer.io/testnet/transaction/<hash>` from a wallet we control.
+3. `SUBMISSION_READY.md` has GitHub Pages, submission video https://www.youtube.com/watch?v=muiGNDNXgh8, and a Drive mirror. It has no `https://ccdexplorer.io/testnet/transaction/<hash>` from a wallet we control.
 
 `@x402/concordium` `getExplorerTxUrl` prints:
 
@@ -346,7 +346,7 @@ ffmpeg -y -i /tmp/aegis-narr/picture.mp4 -i /tmp/aegis-narr/narration.m4a \
 ffprobe -hide_banner -show_entries stream=codec_type,codec_name,duration -of compact demo-video/aegis402-demo-1080p-narrated.mp4
 ```
 
-Pass condition: one video stream and one audio stream, duration about 45 seconds, playback has audible speech under the six scenes and under the explorer card. Keep the old silent file so the diff is obvious. Upload `aegis402-demo-1080p-narrated.mp4` as the new YouTube video. Replace the YouTube and Drive links in the portal. Do not leave `0UTSsZeiQyw` as the submission video.
+Pass condition: one video stream and one audio stream, duration about 45 seconds, playback has audible speech under the six scenes and under the explorer card. Keep the old silent file so the diff is obvious. The 02:15 queue sends `aegis402-demo-narrated-1080p.mp4`, not `aegis402-demo-1080p-narrated.mp4`. Replace the YouTube and Drive links in the portal. The submission video is https://www.youtube.com/watch?v=muiGNDNXgh8. The silent id is retired.
 
 ## 6. Paste our explorer URLs into the submission packet
 

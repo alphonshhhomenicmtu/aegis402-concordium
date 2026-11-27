@@ -7,8 +7,8 @@
 - **Live Interactive Demo (GitHub Pages)**: https://alphonshhhomenicmtu.github.io/aegis402-concordium/
 - **Technical & Grants Pitch Deck (PDF)**: https://alphonshhhomenicmtu.github.io/aegis402-concordium/aegis402-grants-deck.pdf (`docs/aegis402-grants-deck.pdf`)
 - **Grants Milestone & KPI Readiness Annex**: [`docs/GRANTS_MILESTONES.md`](docs/GRANTS_MILESTONES.md)
-- **Current narrated demo (local upload)**: [`demo-video/aegis402-demo-narrated-1080p.mp4`](demo-video/aegis402-demo-narrated-1080p.mp4) (H.264 + AAC, 105.9 s, 5,134,600 bytes, probed 2026-11-27)
-- **Earlier public demo (YouTube)**: https://www.youtube.com/watch?v=0UTSsZeiQyw (oEmbed HTTP 200 on 2026-11-27)
+- **Current narrated demo**: [`demo-video/aegis402-demo-narrated-1080p.mp4`](demo-video/aegis402-demo-narrated-1080p.mp4) (H.264 + AAC, 105.9 s, 5,134,600 bytes, probed 2026-11-27). Public YouTube: https://www.youtube.com/watch?v=muiGNDNXgh8
+- **Public narrated demo (YouTube)**: https://www.youtube.com/watch?v=muiGNDNXgh8
 - **Earlier public mirror (Google Drive)**: https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing
 - **Track**: Concordium Trusted Agents Hackathon (3M CCD Prize Pool + 75M CCD Grants Track)
 - **Tagline**: Accountable CIS-8004 & CIS-8 Identity, Zero-PII Verify & Access ZKP, and Gas-Sponsored `@x402/concordium` (`CCD` + `USDR`/`EURR` PLT) Settlement for EVM & Solana AI Agents.
@@ -83,8 +83,8 @@ Full milestone deliverables, security invariant proofs, and measurable Mainnet K
 - **Live Interactive Demo (GitHub Pages)**: https://alphonshhhomenicmtu.github.io/aegis402-concordium/
 - **Grants Milestone & KPI Annex**: `docs/GRANTS_MILESTONES.md`
 - **Technical & Grants Deck PDF**: `docs/aegis402-grants-deck.pdf`
-- **Current narrated demo (local)**: `demo-video/aegis402-demo-narrated-1080p.mp4` (105.9 s, 5,134,600 bytes)
-- **Earlier public YouTube cut**: https://www.youtube.com/watch?v=0UTSsZeiQyw
+- **Current narrated demo**: `demo-video/aegis402-demo-narrated-1080p.mp4` (105.9 s, 5,134,600 bytes). Public YouTube: https://www.youtube.com/watch?v=muiGNDNXgh8
+- **Public narrated YouTube**: https://www.youtube.com/watch?v=muiGNDNXgh8
 - **Earlier public Drive mirror**: https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing
 - **On-chain gap**: no CCDExplorer transaction hash for an Aegis402-controlled account yet
 - **UI Screenshots**: `docs/screenshots/01-gateway-live-badge.png` through `04-article12-ledger.png`
