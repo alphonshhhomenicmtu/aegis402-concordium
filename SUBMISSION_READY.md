@@ -7,8 +7,9 @@
 - **Live Interactive Demo (GitHub Pages)**: https://alphonshhhomenicmtu.github.io/aegis402-concordium/
 - **Technical & Grants Pitch Deck (PDF)**: https://alphonshhhomenicmtu.github.io/aegis402-concordium/aegis402-grants-deck.pdf (`docs/aegis402-grants-deck.pdf`)
 - **Grants Milestone & KPI Readiness Annex**: [`docs/GRANTS_MILESTONES.md`](docs/GRANTS_MILESTONES.md)
-- **1080p Demo Video (YouTube)**: https://www.youtube.com/watch?v=0UTSsZeiQyw
-- **1080p Demo Video Mirror (Google Drive)**: https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing
+- **Current narrated demo (local upload)**: [`demo-video/aegis402-demo-narrated-1080p.mp4`](demo-video/aegis402-demo-narrated-1080p.mp4) (H.264 + AAC, 105.9 s, 5,134,600 bytes, probed 2026-11-27)
+- **Earlier public demo (YouTube)**: https://www.youtube.com/watch?v=0UTSsZeiQyw (oEmbed HTTP 200 on 2026-11-27)
+- **Earlier public mirror (Google Drive)**: https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing
 - **Track**: Concordium Trusted Agents Hackathon (3M CCD Prize Pool + 75M CCD Grants Track)
 - **Tagline**: Accountable CIS-8004 & CIS-8 Identity, Zero-PII Verify & Access ZKP, and Gas-Sponsored `@x402/concordium` (`CCD` + `USDR`/`EURR` PLT) Settlement for EVM & Solana AI Agents.
 - **License**: Apache-2.0
@@ -47,12 +48,14 @@ EVM (secp256k1) / Solana (ed25519) Agent
    └─► 5. EU AI Act Art. 12 SHA-256 Sealed Audit Record + Interactive 5-Attack Breaker Lab
 ```
 
-### Live Testnet Verification & 41-Test Adversarial Suite
-- **Concordium Testnet (`ccd:4221332d34e1694168c2a0c0b3fd0f27`)**:
-  - CIS-8004 Registry Contract: `<12802,0>`
-  - CIS-8 Cross-Chain Key Contract: `<12801,0>`
-  - Live Verified Agent Badge: `#1517` (`JyP9YMpZiLonUUpnUG9Xc`)
-- **Automated Verification (`41/41` Vitest Suite + Turnkey Offline Preflight)**:
+### Testnet reads, 41 tests, and what is not on-chain yet
+- **Network the code targets (`ccd:4221332d34e1694168c2a0c0b3fd0f27`)**:
+  - CIS-8004 registry contract index: `<12802,0>`
+  - CIS-8 key contract index: `<12801,0>`
+  - Public badge the live read test queries: `#1517` (`JyP9YMpZiLonUUpnUG9Xc`), agent URI `erintipiter-pixel/trusted-agent-receipts`. That token is not this repository.
+- **No settlement receipt yet**: `docs/live-testnet-receipt.json` is absent. There is no `https://ccdexplorer.io/testnet/transaction/<hash>` from a wallet this project controls. The narrated file above is the console cut. It does not show our own register or x402 transaction.
+- **`npm test` on 2026-11-27**: Vitest 3.2.7, 9 files, **41 passed / 41**. Two tests are live read-only gRPC and MCP checks. The rest run offline, including the 3-wallet preflight. `npm run demo:live-testnet -- --dry-run` does not broadcast.
+- **Commands**:
   ```bash
   npm run typecheck
   npm run build
@@ -67,11 +70,11 @@ EVM (secp256k1) / Solana (ed25519) Agent
 
 Full milestone deliverables, security invariant proofs, and measurable Mainnet KPIs are detailed in [`docs/GRANTS_MILESTONES.md`](docs/GRANTS_MILESTONES.md):
 
-- **Phase 1 (Months 1–2): Mainnet `<10082,0>` / `<10081,0>` & Multi-PLT Hosted Facilitator**:
+- **Phase 1 (Months 1-2): Mainnet `<10082,0>` / `<10081,0>` and multi-PLT hosted facilitator**:
   Deploy high-availability Aegis402 facilitator on Concordium Mainnet (`ccd:9dd9ca4d19e9393877d2c44b70f89acb`) with distributed Redis/PostgreSQL replay/cap state and sponsored `CCD`, `USDR`, and `EURR` (`TokenUpdate`) micropayments (`>= 99.9%` uptime, `< 12s` p95 finality, `>= 1,000` Mainnet settlements).
-- **Phase 2 (Months 3–4): Open-Source Drop-In SDKs & Wallet ZKP Connector**:
+- **Phase 2 (Months 3-4): Open-source drop-in SDKs and wallet ZKP connector**:
   Publish `@aegis402/sdk`, `@aegis402/express`, and `aegis402-python` on npm/PyPI plus live CryptoX / Concordium Wallet for Web `requestVerifiablePresentation` integration (`>= 5` production Mainnet A2A/MCP integrators).
-- **Phase 3 (Months 5–6): Enterprise EU AI Act Art. 12 Merkle Anchoring**:
+- **Phase 3 (Months 5-6): Enterprise EU AI Act Art. 12 Merkle anchoring**:
   Add periodic Mainnet `registerData` Merkle-root anchoring of sealed Article 12 audit dossiers and auditor verification CLI (`>= 10,000` cumulative Mainnet settlements, `>= 3` regulated AI/DeFi design partners).
 
 ---
@@ -80,8 +83,10 @@ Full milestone deliverables, security invariant proofs, and measurable Mainnet K
 - **Live Interactive Demo (GitHub Pages)**: https://alphonshhhomenicmtu.github.io/aegis402-concordium/
 - **Grants Milestone & KPI Annex**: `docs/GRANTS_MILESTONES.md`
 - **Technical & Grants Deck PDF**: `docs/aegis402-grants-deck.pdf`
-- **1080p Demo Video (YouTube, Public)**: https://www.youtube.com/watch?v=0UTSsZeiQyw
-- **1080p Demo Video Mirror (Google Drive)**: https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing
+- **Current narrated demo (local)**: `demo-video/aegis402-demo-narrated-1080p.mp4` (105.9 s, 5,134,600 bytes)
+- **Earlier public YouTube cut**: https://www.youtube.com/watch?v=0UTSsZeiQyw
+- **Earlier public Drive mirror**: https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing
+- **On-chain gap**: no CCDExplorer transaction hash for an Aegis402-controlled account yet
 - **UI Screenshots**: `docs/screenshots/01-gateway-live-badge.png` through `04-article12-ledger.png`
 - **Offline 3-Wallet Preflight Validator**: `scripts/preflight-testnet.ts`
 - **Turnkey Live Testnet Script**: `scripts/run-live-testnet-demo.ts`

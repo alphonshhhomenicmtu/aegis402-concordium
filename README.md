@@ -3,10 +3,11 @@
 **Live Interactive Console:** https://alphonshhhomenicmtu.github.io/aegis402-concordium/  
 **Technical & Grants Pitch Deck (PDF):** https://alphonshhhomenicmtu.github.io/aegis402-concordium/aegis402-grants-deck.pdf  
 **Grants Milestone & KPI Annex:** [docs/GRANTS_MILESTONES.md](docs/GRANTS_MILESTONES.md)  
-**1080p Demo Video (YouTube):** https://www.youtube.com/watch?v=0UTSsZeiQyw  
-**Video Mirror (Google Drive):** https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing
+**Earlier public demo (YouTube):** https://www.youtube.com/watch?v=0UTSsZeiQyw (oEmbed HTTP 200 on 2026-11-27)  
+**Earlier public mirror (Google Drive):** https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing  
+**Current narrated cut (local upload):** [`demo-video/aegis402-demo-narrated-1080p.mp4`](demo-video/aegis402-demo-narrated-1080p.mp4). H.264 + AAC, 105.9 s, 5,134,600 bytes, probed 2026-11-27. An earlier local file, `demo-video/aegis402-demo-1080p.mp4`, is 23,783,491 bytes.
 
-Built for the **Concordium Trusted Agents Hackathon (Encode Club)** and **75M CCD Grants Track** on **Concordium Testnet (`ccd:4221332d34e1694168c2a0c0b3fd0f27`)**.
+Built for the **Concordium Trusted Agents Hackathon (Encode Club)** and the **75M CCD Grants Track**. The scripts target **Concordium Testnet (`ccd:4221332d34e1694168c2a0c0b3fd0f27`)**. The hackathon prize pool in the project plan is 3M CCD. The grants track is the separate 75M CCD program (about $200k in `SUBMISSION_READY.md`). Mainnet KPIs in that packet are a roadmap. They are not shipped settlements.
 
 Aegis402 upgrades existing Ethereum (`eip155:*`) and Solana (`solana:mainnet`) AI agents with an accountable **CIS-8004 (`<12802,0>`)** identity and **Verified by Concordium Badge**, cryptographically bound external keys via **CIS-8 (`<12801,0>`)**, privacy-preserving **Verify & Access** ZKP attribute checks (`IdStatementBuilder`), gas-sponsored **`@x402/concordium`** HTTP 402 settlement (`CCD` and Concordium PLTs `USDR` / `EURR`), and **EU AI Act Article 12** tamper-evident audit dossiers.
 
@@ -22,7 +23,9 @@ EVM (secp256k1) / Solana (ed25519) Agent
    └─► 5. EU AI Act Art. 12 SHA-256 Sealed Audit Record + Interactive 5-Attack Breaker Lab
 ```
 
-## Protocol Security Hardening (41/41 Tests Verified)
+## Protocol security hardening (41/41 tests on 2026-11-27)
+
+`npm test` (Vitest 3.2.7) passed **41/41** across 9 files. Two of those tests, in `tests/liveTestnetRead.test.ts`, are live read-only calls to Testnet gRPC and the hosted agent-registry MCP. They read public CIS-8004 badge `#1517` (`JyP9YMpZiLonUUpnUG9Xc`). That badge's agent URI is `erintipiter-pixel/trusted-agent-receipts`. It is a public registry sample. This repository has no `docs/live-testnet-receipt.json` and no CCDExplorer transaction hash from a wallet we control. `npm run demo:live-testnet -- --dry-run` does not broadcast. A mint plus sponsored settlement still needs three Testnet `.export` wallets and `npm run demo:live-testnet` without `--dry-run`. The narrated MP4 is a console walkthrough. It is not that missing receipt.
 
 - **x402 Payment Authorization & PLT Settlement**:
   - Server-authoritative binding of `payTo`, exact atomic `amount`, `feePayer`, `network`, and `CCD` vs CBOR `TokenUpdate` PLT (`USDR` / `EURR`) token ID and decimals (`ERR_PAYMENT_INVALID`).
