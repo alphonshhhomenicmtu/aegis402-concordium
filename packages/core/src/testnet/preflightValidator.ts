@@ -24,6 +24,12 @@ import {
   signCis8WithSolanaKey,
   verifyCis8ProofLocally,
 } from "../crypto/crossChainKeys.js";
+import {
+  buildCis8004RegisterParameterJson,
+  CIS8004_REGISTER_RECEIVE_NAME,
+  serializeCis8004RegisterParameter,
+} from "../registry/cis8004Register.js";
+import { cis8004TestnetSchemaBytes } from "../registry/cis8004TestnetSchema.js";
 import type { RawAgentRecord } from "../registry/mcpClient.js";
 import {
   Aegis402FirewallEngine,
@@ -490,10 +496,13 @@ export async function runOfflineTestnetPreflight(opts?: {
     BigInt(netCfg.cis8004Contract.index),
     BigInt(netCfg.cis8004Contract.subindex),
   );
-  // Deterministic mock parameter buffer representing serialized CIS-8004 `register` payload
-  const mockParamBytes = Buffer.from(
-    JSON.stringify({ agent_uri: agentCardUri, metadata_hash: metadataHashHex }),
-    "utf8",
+  // Same parameter shape the live script sends: schema `metadata_hash` bytes, not a hex string.
+  const registerHex = serializeCis8004RegisterParameter(
+    cis8004TestnetSchemaBytes(),
+    buildCis8004RegisterParameterJson({
+      agentUri: agentCardUri,
+      metadataHashHex,
+    }),
   );
   const updateTx = {
     type: AccountTransactionType.Update as const,
@@ -505,9 +514,9 @@ export async function runOfflineTestnetPreflight(opts?: {
     payload: {
       amount: CcdAmount.zero(),
       address: contractAddr,
-      receiveName: ReceiveName.fromString("cis8004_agent_registry.register"),
+      receiveName: ReceiveName.fromString(CIS8004_REGISTER_RECEIVE_NAME),
       maxContractExecutionEnergy: Energy.create(30_000n),
-      message: Parameter.fromHexString(mockParamBytes.toString("hex")),
+      message: Parameter.fromHexString(registerHex),
     },
   };
   const ownerSigner = buildAccountSigner(ownerCheck.internal.walletExport);

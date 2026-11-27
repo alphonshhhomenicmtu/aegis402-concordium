@@ -66,15 +66,18 @@ function loadWalletInputs(): {
   }
 
   const ownerWalletJson = readOptionalWalletFile("CONCORDIUM_OWNER_WALLET_JSON_PATH");
-  const payerWalletJson =
-    readOptionalWalletFile("CONCORDIUM_PAYER_WALLET_JSON_PATH") ??
-    readOptionalWalletFile("CONCORDIUM_WALLET_JSON_PATH");
+  const payerWalletJson = readOptionalWalletFile("CONCORDIUM_PAYER_WALLET_JSON_PATH");
   const sponsorWalletJson = readOptionalWalletFile("CONCORDIUM_SPONSOR_WALLET_JSON_PATH");
+  if (process.env.CONCORDIUM_WALLET_JSON_PATH?.trim()) {
+    throw new Error(
+      "CONCORDIUM_WALLET_JSON_PATH is not accepted. Set CONCORDIUM_OWNER_WALLET_JSON_PATH, CONCORDIUM_PAYER_WALLET_JSON_PATH, and CONCORDIUM_SPONSOR_WALLET_JSON_PATH. Owner must not default to the payer.",
+    );
+  }
 
   if (ownerWalletJson || payerWalletJson || sponsorWalletJson) {
     if (!ownerWalletJson || !payerWalletJson || !sponsorWalletJson) {
       throw new Error(
-        "When validating real wallet exports, provide all 3 distinct Testnet accounts: CONCORDIUM_OWNER_WALLET_JSON_PATH, CONCORDIUM_PAYER_WALLET_JSON_PATH (or CONCORDIUM_WALLET_JSON_PATH), and CONCORDIUM_SPONSOR_WALLET_JSON_PATH.",
+        "When validating real wallet exports, provide all 3 distinct Testnet accounts: CONCORDIUM_OWNER_WALLET_JSON_PATH, CONCORDIUM_PAYER_WALLET_JSON_PATH, and CONCORDIUM_SPONSOR_WALLET_JSON_PATH.",
       );
     }
     return {

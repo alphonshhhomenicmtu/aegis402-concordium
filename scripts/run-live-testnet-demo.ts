@@ -2,9 +2,28 @@
 /**
  * Aegis402 — Turnkey Concordium Testnet Live Minting & @x402/concordium Settlement Demo
  *
- * Usage:
- *   CONCORDIUM_WALLET_JSON_PATH=/path/to/testnet-wallet.export npm run demo:live-testnet
+ * Read-only (no account transaction):
  *   npm run demo:live-testnet -- --dry-run
+ *
+ * One Testnet transaction, CIS-8004 register only (skips the x402 settle):
+ *   CONCORDIUM_OWNER_WALLET_JSON_PATH=/path/owner.export \
+ *   CONCORDIUM_PAYER_WALLET_JSON_PATH=/path/payer.export \
+ *   CONCORDIUM_SPONSOR_WALLET_JSON_PATH=/path/sponsor.export \
+ *   npm run demo:live-testnet -- --register-only
+ *   `--single-tx` is the same flag.
+ *
+ * Register plus sponsored 0.01 CCD settlement (two transactions):
+ *   the same three paths, then `npm run demo:live-testnet`
+ *
+ * Owner, payer, and sponsor are all required. Owner never falls back to the
+ * payer. CONCORDIUM_WALLET_JSON_PATH alone is rejected.
+ * Alternative: CONCORDIUM_ACCOUNTS_BUNDLE_PATH pointing at
+ * `{ owner, payer, sponsor }` export JSON.
+ *
+ * Default AEGIS_AGENT_URI is the public GitHub Pages card URL
+ * https://alphonshhhomenicmtu.github.io/aegis402-concordium/.well-known/agent-card.json
+ * Host that exact card before a real mint. AEGIS_SKIP_MINT=1 skips register
+ * and cannot be combined with --register-only.
  *
  * Security:
  *   - NEVER hardcodes, logs, or persists private keys, seed phrases, or raw wallet JSON.
@@ -20,24 +39,37 @@ import {
   CcdAmount,
   ContractAddress,
   Energy,
+  Parameter,
   parseWallet,
   ReceiveName,
-  SequenceNumber,
-  serializeUpdateContractParameters,
   signTransaction,
   TransactionExpiry,
 } from "@concordium/web-sdk";
 import { getExplorerTxUrl } from "@x402/concordium";
 import {
   Aegis402FirewallEngine,
+  assertLiveDemoFlags,
+  buildCis8004RegisterParameterJson,
+  buildLiveAgentCardText,
   buildLocalCis8CanonicalBytesHex,
   buildSponsoredCcdPaymentPayload,
+  CIS8004_REGISTER_CONTRACT_NAME,
+  CIS8004_REGISTER_ENERGY,
+  CIS8004_REGISTER_ENTRYPOINT,
+  CIS8004_REGISTER_RECEIVE_NAME,
   CONCORDIUM_NETWORKS,
   ConcordiumChainClient,
   ConcordiumRegistryClient,
+  contractNameFromInstanceInit,
   createEvmAgentIdentity,
   createMatchedTrustedAgentScenario,
+  embeddedSchemaBytes,
+  liveDemoBroadcastPlan,
   makeTestnetFixtureAddress,
+  parseLiveDemoArgv,
+  resolveAgentCardUri,
+  resolveLiveWalletEnv,
+  serializeCis8004RegisterParameter,
   signCis8WithEvmKey,
   validateConcordiumWalletExport,
   validateThreeAccountTopology,
@@ -61,29 +93,43 @@ async function parseValidatedWalletRaw(raw: string, label: string): Promise<Pars
   };
 }
 
-async function loadWalletFromEnv(envVarName: string): Promise<ParsedConcordiumWallet> {
-  const filePath = process.env[envVarName]?.trim();
-  if (!filePath) {
-    throw new Error(
-      `Missing ${envVarName}. Export your Concordium Testnet wallet JSON and pass ${envVarName}=/path/to/wallet.export`,
-    );
-  }
+async function loadWalletFromEnvPath(filePath: string, label: string): Promise<ParsedConcordiumWallet> {
   const resolved = path.resolve(filePath);
   if (!fs.existsSync(resolved)) {
-    throw new Error(`Wallet file not found at ${resolved} (from ${envVarName})`);
+    throw new Error(`Wallet file not found at ${resolved} (from ${label})`);
   }
   const raw = fs.readFileSync(resolved, "utf8");
-  return parseValidatedWalletRaw(raw, envVarName);
+  return parseValidatedWalletRaw(raw, label);
+}
+
+async function buildRegisterParameterHex(
+  grpc: ReturnType<ConcordiumChainClient["getGrpcClient"]>,
+  agentUri: string,
+  metadataHashHex: string,
+): Promise<string> {
+  const contractAddr = ContractAddress.create(
+    BigInt(CONCORDIUM_NETWORKS.testnet.cis8004Contract.index),
+    BigInt(CONCORDIUM_NETWORKS.testnet.cis8004Contract.subindex),
+  );
+  const instanceInfo = await grpc.getInstanceInfo(contractAddr);
+  contractNameFromInstanceInit(instanceInfo.name.value);
+  const schema = embeddedSchemaBytes(await grpc.getEmbeddedSchema(instanceInfo.sourceModule));
+  const parameter = buildCis8004RegisterParameterJson({
+    agentUri,
+    metadataHashHex,
+  });
+  return serializeCis8004RegisterParameter(schema, parameter);
 }
 
 async function loadThreeTestnetWallets(): Promise<{
   ownerWallet: ParsedConcordiumWallet;
   payerWallet: ParsedConcordiumWallet;
   sponsorWallet: ParsedConcordiumWallet;
+  agentUri: string;
 }> {
-  const bundlePath = process.env.CONCORDIUM_ACCOUNTS_BUNDLE_PATH?.trim();
-  if (bundlePath) {
-    const resolved = path.resolve(bundlePath);
+  const plan = resolveLiveWalletEnv(process.env);
+  if (plan.mode === "bundle") {
+    const resolved = path.resolve(plan.bundlePath!);
     if (!fs.existsSync(resolved)) {
       throw new Error(`Accounts bundle file not found at ${resolved}`);
     }
@@ -111,27 +157,21 @@ async function loadThreeTestnetWallets(): Promise<{
         "bundle.sponsor",
       ),
     ]);
-    return { ownerWallet, payerWallet, sponsorWallet };
+    return { ownerWallet, payerWallet, sponsorWallet, agentUri: plan.agentUri };
   }
 
-  const payerEnv = process.env.CONCORDIUM_PAYER_WALLET_JSON_PATH
-    ? "CONCORDIUM_PAYER_WALLET_JSON_PATH"
-    : "CONCORDIUM_WALLET_JSON_PATH";
-  const payerWallet = await loadWalletFromEnv(payerEnv);
-  const ownerWallet = process.env.CONCORDIUM_OWNER_WALLET_JSON_PATH
-    ? await loadWalletFromEnv("CONCORDIUM_OWNER_WALLET_JSON_PATH")
-    : payerWallet;
-  if (!process.env.CONCORDIUM_SPONSOR_WALLET_JSON_PATH) {
-    throw new Error(
-      "Missing CONCORDIUM_SPONSOR_WALLET_JSON_PATH (or CONCORDIUM_ACCOUNTS_BUNDLE_PATH). @x402/concordium Rule 9 requires sponsor account != payer account.",
-    );
-  }
-  const sponsorWallet = await loadWalletFromEnv("CONCORDIUM_SPONSOR_WALLET_JSON_PATH");
-  return { ownerWallet, payerWallet, sponsorWallet };
+  const [ownerWallet, payerWallet, sponsorWallet] = await Promise.all([
+    loadWalletFromEnvPath(plan.ownerPath!, "CONCORDIUM_OWNER_WALLET_JSON_PATH"),
+    loadWalletFromEnvPath(plan.payerPath!, "CONCORDIUM_PAYER_WALLET_JSON_PATH"),
+    loadWalletFromEnvPath(plan.sponsorPath!, "CONCORDIUM_SPONSOR_WALLET_JSON_PATH"),
+  ]);
+  return { ownerWallet, payerWallet, sponsorWallet, agentUri: plan.agentUri };
 }
 
 async function main() {
-  const isDryRun = process.argv.includes("--dry-run");
+  const cli = parseLiveDemoArgv(process.argv.slice(2));
+  assertLiveDemoFlags(cli, process.env);
+  const broadcastPlan = liveDemoBroadcastPlan(cli);
   const netCfg = CONCORDIUM_NETWORKS.testnet;
   const chainClient = new ConcordiumChainClient("testnet");
   const registryClient = new ConcordiumRegistryClient({ defaultNetwork: "testnet" });
@@ -149,7 +189,7 @@ async function main() {
     `Contracts: CIS-8004 <${snapshot.cis8004Contract.index},${snapshot.cis8004Contract.subindex}> (${snapshot.cis8004Contract.name}), CIS-8 <${snapshot.cis8Contract.index},${snapshot.cis8Contract.subindex}> (${snapshot.cis8Contract.name})`,
   );
 
-  if (isDryRun) {
+  if (cli.dryRun) {
     console.log("\n[--dry-run] Validating offline x402 + ZKP + live Testnet read-only pipeline...");
     const liveBadge = await registryClient.verifyAgentBadge({
       tokenAddress: "JyP9YMpZiLonUUpnUG9Xc",
@@ -197,14 +237,21 @@ async function main() {
       customRecord: scenario.validRecord,
       customCardRawText: scenario.cardRawText,
     });
+    const agentUri = resolveAgentCardUri(process.env);
+    const dryCard = buildLiveAgentCardText(agentUri);
+    const dryHash = crypto.createHash("sha256").update(dryCard, "utf8").digest("hex");
+    const dryRegisterHex = await buildRegisterParameterHex(grpc, agentUri, dryHash);
     console.log(
-      `Dry-run Result: HTTP ${decision.httpStatus} (${decision.reasonCode}) | Live #1517 valid=${liveBadge.badgeValid}`,
+      `Register schema OK: ${CIS8004_REGISTER_RECEIVE_NAME} ${dryRegisterHex.length / 2} bytes, not broadcast. Agent URI ${agentUri}`,
+    );
+    console.log(
+      `Dry-run Result: HTTP ${decision.httpStatus} (${decision.reasonCode}) | Live #1517 valid=${liveBadge.badgeValid} | plan=${broadcastPlan}`,
     );
     return;
   }
 
   // Load & preflight Concordium Testnet wallets without ever logging secret key material
-  const { ownerWallet, payerWallet, sponsorWallet } = await loadThreeTestnetWallets();
+  const { ownerWallet, payerWallet, sponsorWallet, agentUri } = await loadThreeTestnetWallets();
   const defaultPayTo =
     ownerWallet.address !== payerWallet.address && ownerWallet.address !== sponsorWallet.address
       ? ownerWallet.address
@@ -240,17 +287,8 @@ async function main() {
     throw new Error(`Preflight account topology/balance validation failed:\n- ${topo.issues.join("\n- ")}`);
   }
 
-  const agentCardUri =
-    process.env.AEGIS_AGENT_URI ?? "http://127.0.0.1:4040/.well-known/agent-card.json";
-  const agentCardPayload = {
-    name: "Aegis402 Live Testnet Agent",
-    description: "Concordium Trusted Agents Hackathon live CIS-8004 + CIS-8 + x402 agent",
-    url: agentCardUri,
-    version: "1.0.0",
-    x402Support: true,
-    active: true,
-  };
-  const cardRawText = JSON.stringify(agentCardPayload, null, 2);
+  const agentCardUri = agentUri;
+  const cardRawText = buildLiveAgentCardText(agentCardUri);
   const metadataHashHex = crypto.createHash("sha256").update(cardRawText, "utf8").digest("hex");
 
   let cis8004TxHash: string | null = null;
@@ -258,23 +296,12 @@ async function main() {
 
   // Step 1: Register on CIS-8004 <12802,0> (unless AEGIS_SKIP_MINT=1)
   if (process.env.AEGIS_SKIP_MINT !== "1") {
-    console.log("\n[Step 1/3] Submitting live CIS-8004 <12802,0> registration...");
+    console.log(`\n[Step 1/3] Submitting live ${CIS8004_REGISTER_RECEIVE_NAME} on <12802,0>...`);
     const contractAddr = ContractAddress.create(
       BigInt(netCfg.cis8004Contract.index),
       BigInt(netCfg.cis8004Contract.subindex),
     );
-    const instanceInfo = await grpc.getInstanceInfo(contractAddr);
-    const schema = await grpc.getEmbeddedSchema(instanceInfo.sourceModule);
-    const contractName = instanceInfo.name.value.replace(/^init_/, "");
-    const paramBytes = serializeUpdateContractParameters(
-      contractName as never,
-      "register" as never,
-      {
-        agent_uri: agentCardUri,
-        metadata_hash: metadataHashHex,
-      },
-      schema,
-    );
+    const registerHex = await buildRegisterParameterHex(grpc, agentCardUri, metadataHashHex);
     const nextNonce = await grpc.getNextAccountNonce(AccountAddress.fromBase58(ownerWallet.address));
     const tx = {
       type: AccountTransactionType.Update as const,
@@ -286,9 +313,9 @@ async function main() {
       payload: {
         amount: CcdAmount.zero(),
         address: contractAddr,
-        receiveName: ReceiveName.fromString(`${contractName}.register`),
-        maxContractExecutionEnergy: Energy.create(30_000n),
-        message: paramBytes,
+        receiveName: ReceiveName.fromString(CIS8004_REGISTER_RECEIVE_NAME),
+        maxContractExecutionEnergy: Energy.create(BigInt(CIS8004_REGISTER_ENERGY)),
+        message: Parameter.fromHexString(registerHex),
       },
     };
     const signer = buildAccountSigner(ownerWallet.walletExport);
@@ -319,7 +346,30 @@ async function main() {
     concordiumAccount: ownerWallet.address,
     canonicalBytesHex: canonical.bytes_hex,
   });
-  console.log(`EVM Agent Address: ${cis8Proof.address} (bound to ${ownerWallet.address})`);
+  console.log(`EVM Agent Address: ${cis8Proof.address} (local proof only; no CIS-8 transaction is sent)`);
+
+  if (broadcastPlan === "register") {
+    const receiptPath = path.resolve(import.meta.dirname, "..", "docs", "live-testnet-receipt.json");
+    const registerOnlyReceipt = {
+      timestampUtc: new Date().toISOString(),
+      network: netCfg.caip2,
+      ownerAccount: ownerWallet.address,
+      payerAccount: payerWallet.address,
+      sponsorAccount: sponsorWallet.address,
+      payToAccount: payToAddress,
+      evmAgentAddress: cis8Proof.address,
+      cis8004TxHash,
+      cis8004ExplorerUrl: cis8004TxHash ? getExplorerTxUrl(netCfg.caip2 as never, cis8004TxHash) : null,
+      cis8TxHash,
+      x402TxHash: null,
+      x402ExplorerUrl: null,
+      amountMicroCcd: "0",
+      mode: "register-only",
+    };
+    fs.writeFileSync(receiptPath, JSON.stringify(registerOnlyReceipt, null, 2), "utf8");
+    console.log(`\n[--register-only] One CIS-8004 register transaction. No x402 settle. Receipt ${receiptPath}`);
+    return;
+  }
 
   // Step 3: Live @x402/concordium settlement on Concordium Testnet
   console.log("\n[Step 3/3] Executing live @x402/concordium settlement on Concordium Testnet...");

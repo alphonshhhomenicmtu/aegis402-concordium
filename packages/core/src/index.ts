@@ -3,6 +3,7 @@ export * from "./types.js";
 export * from "./crypto/crossChainKeys.js";
 export * from "./registry/mcpClient.js";
 export * from "./registry/chainClient.js";
+export * from "./registry/cis8004Register.js";
 export * from "./zkp/verifyAccess.js";
 export * from "./audit/article12.js";
 export * from "./x402/securityGuard.js";
