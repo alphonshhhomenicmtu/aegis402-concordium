@@ -1,0 +1,8 @@
+{
+  "name": "Aegis402 Live Testnet Agent",
+  "description": "Concordium Trusted Agents Hackathon live CIS-8004 + CIS-8 + x402 agent",
+  "url": "https://alphonshhhomenicmtu.github.io/aegis402-concordium/.well-known/agent-card.json",
+  "version": "1.0.0",
+  "x402Support": true,
+  "active": true
+}
