@@ -23,9 +23,9 @@ EVM (secp256k1) / Solana (ed25519) Agent
    └─► 5. EU AI Act Art. 12 SHA-256 Sealed Audit Record + Interactive 5-Attack Breaker Lab
 ```
 
-## Protocol security hardening (46/46 tests on 2026-11-28)
+## Protocol security hardening (49/49 tests on 2026-11-28)
 
-`npm test` (Vitest 3.2.7) passed **46/46** across 10 files. Two of those tests, in `tests/liveTestnetRead.test.ts`, are live read-only calls to Testnet gRPC and the hosted agent-registry MCP. They read public CIS-8004 badge `#1517` (`JyP9YMpZiLonUUpnUG9Xc`). That badge's agent URI is `erintipiter-pixel/trusted-agent-receipts`. It is a public registry sample. This repository has no `docs/live-testnet-receipt.json` and no CCDExplorer transaction hash from a wallet we control. `npm run demo:live-testnet -- --dry-run` does not broadcast. `--register-only` sends one `CIS-8004.register` update and was not run here. A mint plus sponsored settlement still needs three Testnet `.export` wallets and `npm run demo:live-testnet` without `--dry-run`. The narrated MP4 is a console walkthrough. It is not that missing receipt.
+`npm test` (Vitest 3.2.7) passed **49/49** across 11 files. Two of those tests, in `tests/liveTestnetRead.test.ts`, are live read-only calls to Testnet gRPC and the hosted agent-registry MCP. They read public CIS-8004 badge `#1517` (`JyP9YMpZiLonUUpnUG9Xc`). That badge's agent URI is `erintipiter-pixel/trusted-agent-receipts`. It is a public registry sample. This repository has no `docs/live-testnet-receipt.json` and no CCDExplorer transaction hash from a wallet we control. `npm run demo:live-testnet -- --dry-run` does not broadcast. `--register-only` sends one `CIS-8004.register` update and was not run here. A mint plus sponsored settlement still needs three Testnet `.export` wallets and `npm run demo:live-testnet` without `--dry-run`. The narrated MP4 is a console walkthrough. It is not that missing receipt.
 
 - **x402 Payment Authorization & PLT Settlement**:
   - Server-authoritative binding of `payTo`, exact atomic `amount`, `feePayer`, `network`, and `CCD` vs CBOR `TokenUpdate` PLT (`USDR` / `EURR`) token ID and decimals (`ERR_PAYMENT_INVALID`).
