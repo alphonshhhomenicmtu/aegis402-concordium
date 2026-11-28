@@ -1042,7 +1042,10 @@ export class Aegis402FirewallEngine {
       ok: true,
       httpStatus: 200,
       reasonCode: "VERIFIED_TRUSTED_SETTLEMENT",
-      detail: `Verified CIS-8004 badge + CIS-8 external key + ZKP attribute proof + gas-sponsored x402 ${serverRequirements.asset} settlement.`,
+      detail:
+        zkpRes.attestation === "wallet-zkp"
+          ? `Verified CIS-8004 badge + CIS-8 external key + wallet-zkp bound to the challenge + gas-sponsored x402 ${serverRequirements.asset} settlement.`
+          : `CIS-8004 badge + CIS-8 external key + simulated fixture ZKP (not a Concordium wallet proof) + gas-sponsored x402 ${serverRequirements.asset} settlement (${this.settlementMode}).`,
       badgeReport,
       paymentReceipt,
       auditRecord,

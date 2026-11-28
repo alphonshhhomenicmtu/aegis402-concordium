@@ -25,7 +25,16 @@ describe("Concordium PLT (USDR / EURR) Sponsored x402 Settlement End-to-End", ()
       offlineFacilitatorSigner: harness.offlineFacilitatorSigner,
     });
 
-    const { app } = createAegisGatewayApp({ engine });
+    const { app } = createAegisGatewayApp({
+      engine,
+      allowSimulatedZkpFixtures: true,
+      mockRegistry: {
+        [harness.tokenAddress]: {
+          record: harness.validRecord,
+          cardRawText: harness.cardRawText,
+        },
+      },
+    });
     const server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;

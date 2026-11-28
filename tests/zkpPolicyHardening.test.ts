@@ -7,6 +7,7 @@ import {
   DEFAULT_SANCTIONED_JURISDICTIONS,
   makeTestnetFixtureAddress,
   verifyArticle12RecordIntegrity,
+  computeWalletZkpBindingDigest,
   ZkpVerifyAccessGate,
 } from "@aegis402/core";
 import { verifyIdstatement } from "@concordium/web-sdk";
@@ -281,25 +282,48 @@ describe("Concordium Web3 ID / ZK Attribute Proof Policy Hardening", () => {
     const pubHex = Buffer.from(
       publicKey.export({ format: "der", type: "spki" }).subarray(-32),
     ).toString("hex");
-    const digestHex = crypto.createHash("sha256").update("wallet-zkp-commitment").digest("hex");
+    const claims = {
+      challengeId: policy.challengeId,
+      challengeHex: policy.challengeHex,
+      holderAccount: holder,
+      provesMinAge: 22,
+      provesEuResidency: false,
+      countryOfResidence: "CH",
+      network: "testnet" as const,
+    };
+    const digestHex = computeWalletZkpBindingDigest(claims);
     const validSigHex = crypto
       .sign(null, Buffer.from(digestHex, "hex"), privateKey)
+      .toString("hex");
+    const unboundDigest = crypto.createHash("sha256").update("wallet-zkp-commitment").digest("hex");
+    const unboundSig = crypto
+      .sign(null, Buffer.from(unboundDigest, "hex"), privateKey)
       .toString("hex");
 
     // Missing signature in wallet-zkp mode -> ERR_INVALID_PROOF
     const unsignedWalletProof = {
-      challengeId: policy.challengeId,
-      challengeHex: policy.challengeHex,
-      holderAccount: holder,
+      ...claims,
       credentialId: "cred_live_wallet",
-      provesMinAge: 22,
-      provesEuResidency: false,
-      network: "testnet" as const,
       issuerId: "Concordium Testnet Identity Provider",
       presentationDigestHex: digestHex,
       mode: "wallet-zkp" as const,
     };
     expect(gate.verifyPresentation(unsignedWalletProof).errorCode).toBe("ERR_INVALID_PROOF");
+
+    // Signature present but public key omitted -> ERR_INVALID_PROOF
+    expect(
+      gate.verifyPresentation({ ...unsignedWalletProof, signatureHex: validSigHex }).errorCode,
+    ).toBe("ERR_INVALID_PROOF");
+
+    // Valid key over an unbound digest -> ERR_INVALID_PROOF
+    expect(
+      gate.verifyPresentation({
+        ...unsignedWalletProof,
+        presentationDigestHex: unboundDigest,
+        signatureHex: unboundSig,
+        signerPublicKeyHex: pubHex,
+      }).errorCode,
+    ).toBe("ERR_INVALID_PROOF");
 
     // Corrupted Ed25519 signature -> ERR_INVALID_PROOF
     const forgedSigProof = {
@@ -309,15 +333,25 @@ describe("Concordium Web3 ID / ZK Attribute Proof Policy Hardening", () => {
     };
     expect(gate.verifyPresentation(forgedSigProof).errorCode).toBe("ERR_INVALID_PROOF");
 
-    // Valid Ed25519 signature -> VERIFIED
     const authenticWalletProof = {
       ...unsignedWalletProof,
       signatureHex: validSigHex,
       signerPublicKeyHex: pubHex,
     };
+
+    // Age changed after signing must fail the bound digest before the challenge is consumed.
+    const tamperedAge = gate.verifyPresentation({
+      ...authenticWalletProof,
+      provesMinAge: 99,
+    });
+    expect(tamperedAge.valid).toBe(false);
+    expect(tamperedAge.errorCode).toBe("ERR_INVALID_PROOF");
+
+    // Signature over the bound challenge/age/country digest -> VERIFIED
     const okRes = gate.verifyPresentation(authenticWalletProof);
     expect(okRes.valid).toBe(true);
     expect(okRes.reasonCode).toBe("VERIFIED");
+    expect(okRes.attestation).toBe("wallet-zkp");
   });
 
   it("caps active challenge store size at maxActiveChallenges under challenge flood", () => {

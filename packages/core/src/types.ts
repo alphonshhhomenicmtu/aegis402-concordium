@@ -146,6 +146,8 @@ export interface ZkpVerificationResult {
   verifiedAtUtc: string;
   statementValid: boolean;
   proofDigestHex?: string;
+  /** `simulated-fixture` is a labeled test claim. `wallet-zkp` is a signature over the bound context. */
+  attestation?: "simulated-fixture" | "wallet-zkp";
 }
 
 export interface X402SponsoredPaymentReceipt {

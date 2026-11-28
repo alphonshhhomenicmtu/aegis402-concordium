@@ -16,12 +16,43 @@ import {
   signCis8WithSolanaKey,
   type BreakerAttackId,
   type ProtectedGatewayRequest,
+  type RawAgentRecord,
 } from "@aegis402/core";
 import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+
+export interface MockRegistryBadge {
+  record: RawAgentRecord;
+  cardRawText: string;
+}
 
 export interface GatewayAppDeps {
   engine?: Aegis402FirewallEngine;
   chainClient?: ConcordiumChainClient;
+  /** Test-only. A client customRecord is used only when it matches this registry entry. */
+  mockRegistry?: ReadonlyMap<string, MockRegistryBadge> | Record<string, MockRegistryBadge>;
+  /** Test-only. The live route rejects simulated fixture presentations unless this is set. */
+  allowSimulatedZkpFixtures?: boolean;
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(",")}]`;
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(obj[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function lookupMockBadge(
+  registry: GatewayAppDeps["mockRegistry"],
+  tokenAddress: string,
+): MockRegistryBadge | undefined {
+  if (!registry) return undefined;
+  if (registry instanceof Map) return registry.get(tokenAddress);
+  return registry[tokenAddress];
 }
 
 export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
@@ -215,8 +246,55 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
       });
       return;
     }
+
+    const clientRecord = body.customRecord;
+    const clientCard = body.customCardRawText;
+    let trustedRecord: RawAgentRecord | null | undefined;
+    let trustedCard: string | null | undefined;
+    if (clientRecord !== undefined || clientCard !== undefined) {
+      const registered = lookupMockBadge(deps.mockRegistry, body.tokenAddress);
+      const matches =
+        registered !== undefined &&
+        clientRecord !== undefined &&
+        clientRecord !== null &&
+        clientCard !== undefined &&
+        clientCard !== null &&
+        stableJson(clientRecord) === stableJson(registered.record) &&
+        clientCard === registered.cardRawText;
+      if (!matches) {
+        res.status(403).json({
+          ok: false,
+          httpStatus: 403,
+          reasonCode: "UNTRUSTED_CLIENT_BADGE",
+          errorCode: "ERR_IDENTITY_UNVERIFIED",
+          detail:
+            "Client-supplied CIS-8004 customRecord was rejected. This route reads the badge from Concordium Testnet unless a test registry has the same record.",
+        });
+        return;
+      }
+      trustedRecord = registered.record;
+      trustedCard = registered.cardRawText;
+    }
+
+    if (
+      body.zkpPresentation?.mode === "deterministic-verifier-fixture" &&
+      !deps.allowSimulatedZkpFixtures
+    ) {
+      res.status(403).json({
+        ok: false,
+        httpStatus: 403,
+        reasonCode: "ERR_INVALID_PROOF",
+        errorCode: "ERR_INVALID_PROOF",
+        detail:
+          "Simulated fixture ZKP presentations are not accepted on the live verification route.",
+      });
+      return;
+    }
+
     const decision = await engine.evaluateProtectedRequest({
       ...body,
+      customRecord: trustedRecord,
+      customCardRawText: trustedCard,
       paymentPayload: body.paymentPayload ?? headerPayload,
       sessionId:
         body.sessionId ??
@@ -336,6 +414,8 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
       data: decision.resourceData,
       auditRecordId: decision.auditRecord.recordId,
       liveTestnetInspection,
+      zkpAttestation: "simulated-fixture",
+      settlementMode: decision.paymentReceipt?.mode ?? localEngine.settlementMode,
     });
   });
 

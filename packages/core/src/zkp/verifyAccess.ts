@@ -87,6 +87,39 @@ function computeBindingContextHash(ctx?: ZkpChallengeBinding): string | undefine
     .digest("hex");
 }
 
+/**
+ * Digest the wallet must sign. Covers the one-time challenge (the nonce), the
+ * request path, and the age/jurisdiction claims. A signature over any other bytes is rejected.
+ */
+export function computeWalletZkpBindingDigest(params: {
+  challengeId: string;
+  challengeHex: string;
+  holderAccount: string;
+  provesMinAge: number;
+  provesEuResidency: boolean;
+  countryOfResidence?: string;
+  nationality?: string;
+  sessionId?: string;
+  resourcePath?: string;
+  agentAddress?: string;
+  network: string;
+}): string {
+  const payload = {
+    agentAddress: params.agentAddress?.trim().toLowerCase() ?? "",
+    challengeHex: params.challengeHex.toLowerCase(),
+    challengeId: params.challengeId,
+    countryOfResidence: params.countryOfResidence?.trim().toUpperCase() ?? "",
+    holderAccount: params.holderAccount,
+    nationality: params.nationality?.trim().toUpperCase() ?? "",
+    network: params.network,
+    provesEuResidency: params.provesEuResidency,
+    provesMinAge: params.provesMinAge,
+    resourcePath: params.resourcePath?.trim() ?? "",
+    sessionId: params.sessionId?.trim() ?? "",
+  };
+  return crypto.createHash("sha256").update(JSON.stringify(payload), "utf8").digest("hex");
+}
+
 function computeCanonicalFixtureDigest(params: {
   challengeId: string;
   challengeHex: string;
@@ -576,12 +609,50 @@ export class ZkpVerifyAccessGate {
           valid: false,
           reasonCode: "ERR_INVALID_PROOF",
           errorCode: "ERR_INVALID_PROOF",
-          detail: "ZKP presentation digest mismatch: attribute claims were tampered after proof generation.",
+          detail:
+            "Simulated fixture digest mismatch. This mode is not a Concordium wallet proof.",
           verifiedAtUtc,
           statementValid,
         };
       }
     } else if (submission.mode === "wallet-zkp") {
+      const boundDigest = computeWalletZkpBindingDigest({
+        challengeId: submission.challengeId,
+        challengeHex: submission.challengeHex,
+        holderAccount: submission.holderAccount,
+        provesMinAge: submission.provesMinAge,
+        provesEuResidency: submission.provesEuResidency,
+        countryOfResidence: submission.countryOfResidence,
+        nationality: submission.nationality,
+        sessionId: submission.sessionId,
+        resourcePath: submission.resourcePath,
+        agentAddress: submission.agentAddress,
+        network: submission.network,
+      });
+      if (submission.presentationDigestHex.toLowerCase() !== boundDigest) {
+        return {
+          valid: false,
+          reasonCode: "ERR_INVALID_PROOF",
+          errorCode: "ERR_INVALID_PROOF",
+          detail:
+            "wallet-zkp digest is not bound to the challenge, request path, age, and jurisdiction.",
+          verifiedAtUtc,
+          statementValid,
+        };
+      }
+      if (
+        typeof submission.signerPublicKeyHex !== "string" ||
+        !/^[0-9a-f]{64}$/i.test(submission.signerPublicKeyHex)
+      ) {
+        return {
+          valid: false,
+          reasonCode: "ERR_INVALID_PROOF",
+          errorCode: "ERR_INVALID_PROOF",
+          detail: "wallet-zkp requires the 32-byte Ed25519 signer public key.",
+          verifiedAtUtc,
+          statementValid,
+        };
+      }
       if (
         typeof submission.signatureHex !== "string" ||
         !/^[0-9a-f]{128}$/i.test(submission.signatureHex)
@@ -595,44 +666,39 @@ export class ZkpVerifyAccessGate {
           statementValid,
         };
       }
-      if (submission.signerPublicKeyHex) {
-        try {
-          const pubBytes = Buffer.from(submission.signerPublicKeyHex, "hex");
-          if (pubBytes.length !== 32) {
-            throw new Error("Invalid Ed25519 verifyKey length");
-          }
-          const spkiPrefix = Buffer.from("302a300506032b6570032100", "hex");
-          const pubKeyObj = crypto.createPublicKey({
-            key: Buffer.concat([spkiPrefix, pubBytes]),
-            format: "der",
-            type: "spki",
-          });
-          const verified = crypto.verify(
-            null,
-            Buffer.from(submission.presentationDigestHex, "hex"),
-            pubKeyObj,
-            Buffer.from(submission.signatureHex, "hex"),
-          );
-          if (!verified) {
-            return {
-              valid: false,
-              reasonCode: "ERR_INVALID_PROOF",
-              errorCode: "ERR_INVALID_PROOF",
-              detail: "wallet-zkp Ed25519 presentation signature failed verification.",
-              verifiedAtUtc,
-              statementValid,
-            };
-          }
-        } catch {
+      try {
+        const pubBytes = Buffer.from(submission.signerPublicKeyHex, "hex");
+        const spkiPrefix = Buffer.from("302a300506032b6570032100", "hex");
+        const pubKeyObj = crypto.createPublicKey({
+          key: Buffer.concat([spkiPrefix, pubBytes]),
+          format: "der",
+          type: "spki",
+        });
+        const verified = crypto.verify(
+          null,
+          Buffer.from(boundDigest, "hex"),
+          pubKeyObj,
+          Buffer.from(submission.signatureHex, "hex"),
+        );
+        if (!verified) {
           return {
             valid: false,
             reasonCode: "ERR_INVALID_PROOF",
             errorCode: "ERR_INVALID_PROOF",
-            detail: "Invalid wallet-zkp signerPublicKeyHex or signature encoding.",
+            detail: "wallet-zkp Ed25519 presentation signature failed verification.",
             verifiedAtUtc,
             statementValid,
           };
         }
+      } catch {
+        return {
+          valid: false,
+          reasonCode: "ERR_INVALID_PROOF",
+          errorCode: "ERR_INVALID_PROOF",
+          detail: "Invalid wallet-zkp signerPublicKeyHex or signature encoding.",
+          verifiedAtUtc,
+          statementValid,
+        };
       }
     } else {
       return {
@@ -741,13 +807,18 @@ export class ZkpVerifyAccessGate {
       this.consumedChallenges.set(submission.challengeId, expiresMs);
     }
 
+    const simulated = submission.mode === "deterministic-verifier-fixture";
+    const policyNote = `minAge >= ${policy.minAge}${policy.requireEuResidency ? ", EU residency" : ""}${policy.blockedJurisdictions?.length ? ", sanctions-screened" : ""}`;
     return {
       valid: true,
       reasonCode: "VERIFIED",
-      detail: `Verified Concordium ZKP statement (minAge >= ${policy.minAge}${policy.requireEuResidency ? ", EU residency" : ""}${policy.blockedJurisdictions?.length ? ", sanctions-screened" : ""}) with zero PII retained.`,
+      detail: simulated
+        ? `Simulated fixture presentation (${policyNote}). Not a Concordium wallet identity proof.`
+        : `Verified wallet-zkp signature bound to challenge, request, age, and jurisdiction (${policyNote}).`,
       verifiedAtUtc,
       statementValid: true,
       proofDigestHex: submission.presentationDigestHex,
+      attestation: simulated ? "simulated-fixture" : "wallet-zkp",
     };
   }
 }
