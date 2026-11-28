@@ -52,7 +52,7 @@ function lookupMockBadge(
 ): MockRegistryBadge | undefined {
   if (!registry) return undefined;
   if (registry instanceof Map) return registry.get(tokenAddress);
-  return registry[tokenAddress];
+  return (registry as Record<string, MockRegistryBadge>)[tokenAddress];
 }
 
 export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {

@@ -113,7 +113,11 @@ function optionOrNone<T>(value: T | null | undefined): SchemaOption<T> {
 export function buildCis8004RegisterParameterJson(
   input: Cis8004RegisterInput,
 ): Cis8004RegisterParameterJson {
-  const external = input.externalReference
+  const external: Cis8004RegisterParameterJson["external_reference"] extends
+    | { Some: [infer T] }
+    | { None: [] }
+    ? T | null
+    : never = input.externalReference
     ? {
         contract_address: {
           index: input.externalReference.contractIndex,
@@ -148,11 +152,15 @@ export function serializeCis8004RegisterParameter(
   moduleSchema: ArrayBuffer | Uint8Array,
   parameter: Cis8004RegisterParameterJson,
 ): string {
+  const schemaBuffer: ArrayBuffer =
+    moduleSchema instanceof ArrayBuffer
+      ? moduleSchema
+      : Uint8Array.from(moduleSchema).buffer;
   const serialized = serializeUpdateContractParameters(
     ContractName.fromString(CIS8004_REGISTER_CONTRACT_NAME),
     EntrypointName.fromString(CIS8004_REGISTER_ENTRYPOINT),
     parameter,
-    moduleSchema,
+    schemaBuffer,
     undefined,
     true,
   );
