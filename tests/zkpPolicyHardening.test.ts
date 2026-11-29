@@ -274,14 +274,15 @@ describe("Concordium Web3 ID / ZK Attribute Proof Policy Hardening", () => {
   });
 
   it("verifies authentic Ed25519 wallet-zkp signatures and rejects forged or unsigned wallet-zkp proofs", () => {
-    const gate = new ZkpVerifyAccessGate();
     const holder = makeTestnetFixtureAddress(29);
-    const policy = gate.issueChallenge({ minAge: 18 });
-
     const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
     const pubHex = Buffer.from(
       publicKey.export({ format: "der", type: "spki" }).subarray(-32),
     ).toString("hex");
+    const gate = new ZkpVerifyAccessGate({
+      resolveTrustedWalletSignerKeys: (acct) => (acct === holder ? [pubHex] : undefined),
+    });
+    const policy = gate.issueChallenge({ minAge: 18 });
     const claims = {
       challengeId: policy.challengeId,
       challengeHex: policy.challengeHex,

@@ -435,6 +435,9 @@ export interface ProtectedGatewayDecision {
   resourceData?: Record<string, unknown>;
 }
 
+/** Server-authoritative x402 payment window (seconds) used for both 402 challenges and settlement. */
+export const SERVER_MAX_TIMEOUT_SECONDS = 120;
+
 function mapFacilitatorReasonToErrorCode(reason: string): AegisErrorCode {
   if (reason.includes("expired") || reason.includes("expiry")) {
     return "ERR_EXPIRED";
@@ -553,7 +556,7 @@ export class Aegis402FirewallEngine {
     }
   }
 
-  async buildPaymentRequirements(maxTimeoutSeconds = 120): Promise<PaymentRequirements> {
+  async buildPaymentRequirements(maxTimeoutSeconds = SERVER_MAX_TIMEOUT_SECONDS): Promise<PaymentRequirements> {
     const parsed = await this.serverScheme.parsePrice(
       { amount: this.priceAtomic, asset: this.paymentAsset },
       this.networkCaip2,
@@ -717,6 +720,29 @@ export class Aegis402FirewallEngine {
       };
     }
 
+    // Gate 2b: the CIS-8 proof must name the badge's accountable owner. Without this, a key
+    // registered for one Concordium account could present itself on behalf of a different owner.
+    if (req.intentProof.concordiumAccount !== badgeReport.ownerAccount) {
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode: "CIS8_OWNER_MISMATCH",
+        errorCode: "ERR_IDENTITY_UNVERIFIED",
+        badgeReport,
+        zkpValid: false,
+        zkpReasonCode: "SKIPPED",
+        settlement: null,
+      });
+      return {
+        ok: false,
+        httpStatus: 403,
+        reasonCode: "CIS8_OWNER_MISMATCH",
+        errorCode: "ERR_IDENTITY_UNVERIFIED",
+        detail: `CIS-8 proof names Concordium account '${String(req.intentProof.concordiumAccount)}', but the badge owner is '${String(badgeReport.ownerAccount)}'.`,
+        badgeReport,
+        auditRecord,
+      };
+    }
+
     // Gate 3: Zero-Knowledge Verify & Access check (without storing personal attributes)
     if (!req.zkpPresentation) {
       const paymentRequired = await this.issue402Challenge({
@@ -814,9 +840,8 @@ export class Aegis402FirewallEngine {
     }
 
     // Construct authoritative server PaymentRequirements (NEVER trust client's req.paymentPayload.accepted)
-    const serverRequirements = await this.buildPaymentRequirements(
-      req.paymentPayload.accepted?.maxTimeoutSeconds ?? 120,
-    );
+    // The expiry window is server policy: never derive it from client-supplied `accepted` fields.
+    const serverRequirements = await this.buildPaymentRequirements(SERVER_MAX_TIMEOUT_SECONDS);
 
     const bindingCheck = validatePaymentAuthorizationBindings(
       req.paymentPayload,

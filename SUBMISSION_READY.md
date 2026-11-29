@@ -48,13 +48,13 @@ EVM (secp256k1) / Solana (ed25519) Agent
    └─► 5. EU AI Act Art. 12 SHA-256 Sealed Audit Record + Interactive 5-Attack Breaker Lab
 ```
 
-### Testnet reads, 49 tests, and what is not on-chain yet
+### Testnet reads, 55 tests, and what is not on-chain yet
 - **Network the code targets (`ccd:4221332d34e1694168c2a0c0b3fd0f27`)**:
   - CIS-8004 registry contract index: `<12802,0>`
   - CIS-8 key contract index: `<12801,0>`
   - Public badge the live read test queries: `#1517` (`JyP9YMpZiLonUUpnUG9Xc`), agent URI `erintipiter-pixel/trusted-agent-receipts`. That token is not this repository.
 - **No settlement receipt yet**: `docs/live-testnet-receipt.json` is absent. There is no `https://ccdexplorer.io/testnet/transaction/<hash>` from a wallet this project controls. The narrated file above is the console cut. It does not show our own register or x402 transaction.
-- **`npm test` on 2026-11-28**: Vitest 3.2.7, 11 files, **49 passed / 49**. Two tests are live read-only gRPC and MCP checks. The rest run offline, including the CIS-8004 `register` parameter vector and the 3-wallet preflight. `npm run demo:live-testnet -- --dry-run` does not broadcast (exit 0 on 2026-11-28). `--register-only` / `--single-tx` is the one-transaction register path and was not executed for this packet.
+- **`npm test` on 2026-11-29**: Vitest 3.2.7, 12 files, **55 passed / 55**. Two tests are live read-only gRPC and MCP checks. The rest run offline, including the CIS-8004 `register` parameter vector and the 3-wallet preflight. `npm run demo:live-testnet -- --dry-run` does not broadcast (exit 0 on 2026-11-28). `--register-only` / `--single-tx` is the one-transaction register path and was not executed for this packet.
 - **Commands**:
   ```bash
   npm run typecheck

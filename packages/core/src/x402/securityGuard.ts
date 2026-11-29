@@ -481,6 +481,20 @@ export function decodePltTransferFromPayload(txPayload: {
   };
 }
 
+/**
+ * Returns the canonical (alias counter 0) Base58 form of a Concordium account address.
+ * Concordium accounts have up to 2^24 aliases that share the first 29 bytes and the
+ * same nonce space, so identity comparisons and replay keys must use this form.
+ */
+export function canonicalConcordiumAccount(address: unknown): string | null {
+  if (typeof address !== "string" || address.length === 0) return null;
+  try {
+    return AccountAddress.getAlias(AccountAddress.fromBase58(address), 0).address;
+  } catch {
+    return null;
+  }
+}
+
 export interface PaymentBindingValidationResult {
   valid: boolean;
   errorCode?: AegisErrorCode;
@@ -734,7 +748,20 @@ export function validatePaymentAuthorizationBindings(
       detail: `Signed transaction sponsor '${txSponsor || "missing"}' does not match gateway facilitator '${String(expectedSponsor)}'.`,
     };
   }
-  if (headerSender === txSponsor) {
+  // Alias-aware comparisons: an alias of the same account must not slip past Rules 4 and 9.
+  const canonSender = canonicalConcordiumAccount(headerSender) ?? headerSender;
+  const canonSponsor = canonicalConcordiumAccount(txSponsor);
+  const canonPayTo = canonicalConcordiumAccount(serverRequirements.payTo);
+  if (!canonSponsor || !canonPayTo) {
+    return {
+      valid: false,
+      errorCode: "ERR_PAYMENT_INVALID",
+      reasonCode: "invalid_sponsor_or_recipient_address",
+      httpStatus: 402,
+      detail: "Sponsor or payTo is not a valid Base58 Concordium account address.",
+    };
+  }
+  if (canonSender === canonSponsor) {
     return {
       valid: false,
       errorCode: "ERR_PAYMENT_INVALID",
@@ -743,7 +770,7 @@ export function validatePaymentAuthorizationBindings(
       detail: "Sponsor account must not equal sender account (Rule 9).",
     };
   }
-  if (txSponsor === serverRequirements.payTo) {
+  if (canonSponsor === canonPayTo) {
     return {
       valid: false,
       errorCode: "ERR_PAYMENT_INVALID",
@@ -752,7 +779,7 @@ export function validatePaymentAuthorizationBindings(
       detail: "Sponsor account must not equal recipient payTo account (Rule 9).",
     };
   }
-  if (headerSender === serverRequirements.payTo) {
+  if (canonSender === canonPayTo) {
     return {
       valid: false,
       errorCode: "ERR_PAYMENT_INVALID",
@@ -866,7 +893,7 @@ export function validatePaymentAuthorizationBindings(
     nonce: nonceBig,
     amountAtomic: requiredAmount,
     replayKeys: [
-      `${serverRequirements.network}:nonce:${headerSender}:${nonceBig.toString()}`,
+      `${serverRequirements.network}:nonce:${canonSender}:${nonceBig.toString()}`,
       `${serverRequirements.network}:tx:${canonicalTxDigest}`,
     ],
   };

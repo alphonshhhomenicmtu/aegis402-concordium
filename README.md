@@ -23,17 +23,20 @@ EVM (secp256k1) / Solana (ed25519) Agent
    └─► 5. EU AI Act Art. 12 SHA-256 Sealed Audit Record + Interactive 5-Attack Breaker Lab
 ```
 
-## Protocol security hardening (49/49 tests on 2026-11-28)
+## Protocol security hardening (55/55 tests on 2026-11-29)
 
-`npm test` (Vitest 3.2.7) passed **49/49** across 11 files. Two of those tests, in `tests/liveTestnetRead.test.ts`, are live read-only calls to Testnet gRPC and the hosted agent-registry MCP. They read public CIS-8004 badge `#1517` (`JyP9YMpZiLonUUpnUG9Xc`). That badge's agent URI is `erintipiter-pixel/trusted-agent-receipts`. It is a public registry sample. This repository has no `docs/live-testnet-receipt.json` and no CCDExplorer transaction hash from a wallet we control. `npm run demo:live-testnet -- --dry-run` does not broadcast. `--register-only` sends one `CIS-8004.register` update and was not run here. A mint plus sponsored settlement still needs three Testnet `.export` wallets and `npm run demo:live-testnet` without `--dry-run`. The narrated MP4 is a console walkthrough. It is not that missing receipt.
+`npm test` (Vitest 3.2.7) passed **55/55** across 12 files. Two of those tests, in `tests/liveTestnetRead.test.ts`, are live read-only calls to Testnet gRPC and the hosted agent-registry MCP. They read public CIS-8004 badge `#1517` (`JyP9YMpZiLonUUpnUG9Xc`). That badge's agent URI is `erintipiter-pixel/trusted-agent-receipts`. It is a public registry sample. This repository has no `docs/live-testnet-receipt.json` and no CCDExplorer transaction hash from a wallet we control. `npm run demo:live-testnet -- --dry-run` does not broadcast. `--register-only` sends one `CIS-8004.register` update and was not run here. A mint plus sponsored settlement still needs three Testnet `.export` wallets and `npm run demo:live-testnet` without `--dry-run`. The narrated MP4 is a console walkthrough. It is not that missing receipt.
 
 - **x402 Payment Authorization & PLT Settlement**:
   - Server-authoritative binding of `payTo`, exact atomic `amount`, `feePayer`, `network`, and `CCD` vs CBOR `TokenUpdate` PLT (`USDR` / `EURR`) token ID and decimals (`ERR_PAYMENT_INVALID`).
   - Bounded O(1) LRU + TTL replay cache with synchronous in-flight locks preventing both sequential nonce reuse and concurrent `Promise.all` settlement races (`ERR_REPLAY`).
   - Strict expiry bounds (`now < expiry <= now + min(600s, maxTimeoutSeconds)`) (`ERR_EXPIRED`) and strict Base64/UTF-8/prototype-pollution `PAYMENT-SIGNATURE` header validation (`ERR_MALFORMED_HEADER`).
   - Per-agent and per-payer rolling velocity limits and 24-hour spending cap circuit breakers (`ERR_CAP_EXCEEDED`).
+  - Alias-aware account checks: Concordium account aliases share one nonce space, so the sender/sponsor/`payTo` separation rules and the `(sender, nonce)` replay key compare canonical (alias 0) addresses. The payment window is always the server's 120 s; a client-supplied `accepted.maxTimeoutSeconds` is ignored.
 - **Concordium Web3 ID / ZK Attribute Policy Gate**:
   - `IdStatementBuilder` age thresholds (`>= 18` / `>= 21`, `ERR_UNDERAGE`) and ISO-3166-1 alpha-2 sanctions denylists / jurisdiction allowlists (`addNonMembership` / `addMembership`, `ERR_JURISDICTION_BLOCKED`).
+  - `wallet-zkp` presentations fail closed unless the Ed25519 signer key is a trust anchor for the holder account (`resolveTrustedWalletSignerKeys`, reason `UNTRUSTED_ZKP_SIGNER`). The default gateway configures no anchor, so a self-generated key cannot vouch for age or residency.
+  - The CIS-8 proof's `concordiumAccount` must equal the CIS-8004 badge owner (`CIS8_OWNER_MISMATCH`).
   - Cryptographic challenge freshness binding across `sessionId`, `resourcePath`, `agentAddress`, and CIS-8004 `ownerAccount` to block cross-session proof replay (`ERR_REPLAY`) and post-signing attribute tampering (`ERR_INVALID_PROOF`).
 - **Deterministic Offline Testnet Preflight Validator**:
   - [`scripts/preflight-testnet.ts`](scripts/preflight-testnet.ts) (`npm run preflight:testnet`) validates 3-wallet `.export` JSON schemas (`owner`, `payer`, `sponsor`), x402 Rules 4 & 9 topology, CIS-8004 `<12802,0>` Update signing, dual CIS-8 proofs, and sponsored `CCD` + `USDR` PLT settlement offline before touching live Testnet.

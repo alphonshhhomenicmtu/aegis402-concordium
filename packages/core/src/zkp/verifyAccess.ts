@@ -163,6 +163,14 @@ export interface ZkpVerifyAccessGateOptions {
   maxConsumedChallenges?: number;
   defaultBlockedJurisdictions?: readonly string[];
   defaultAllowedJurisdictions?: readonly string[];
+  /**
+   * Trust anchor for `wallet-zkp` presentations: returns the Ed25519 verify keys (hex) that
+   * are authorized to attest for `holderAccount` (for example its on-chain account credential
+   * keys, or a pinned identity-verifier key). When unset, or when the presented key is not
+   * listed, `wallet-zkp` presentations fail closed. A signature by a key the submitter picked
+   * on its own proves nothing about age or residency.
+   */
+  resolveTrustedWalletSignerKeys?: (holderAccount: string) => readonly string[] | undefined;
 }
 
 export class ZkpVerifyAccessGate {
@@ -173,6 +181,9 @@ export class ZkpVerifyAccessGate {
   private readonly maxConsumedChallenges: number;
   private readonly defaultBlockedJurisdictions?: string[];
   private readonly defaultAllowedJurisdictions?: string[];
+  private readonly resolveTrustedWalletSignerKeys?: (
+    holderAccount: string,
+  ) => readonly string[] | undefined;
 
   constructor(nowFnOrOpts: (() => number) | ZkpVerifyAccessGateOptions = Date.now) {
     if (typeof nowFnOrOpts === "function") {
@@ -192,6 +203,7 @@ export class ZkpVerifyAccessGate {
       this.defaultAllowedJurisdictions = normalizeJurisdictionList(
         nowFnOrOpts.defaultAllowedJurisdictions,
       );
+      this.resolveTrustedWalletSignerKeys = nowFnOrOpts.resolveTrustedWalletSignerKeys;
     }
   }
 
@@ -662,6 +674,24 @@ export class ZkpVerifyAccessGate {
           reasonCode: "ERR_INVALID_PROOF",
           errorCode: "ERR_INVALID_PROOF",
           detail: "wallet-zkp mode requires a valid 64-byte Ed25519 cryptographic proof signature.",
+          verifiedAtUtc,
+          statementValid,
+        };
+      }
+      const trustedKeys = (() => {
+        try {
+          return this.resolveTrustedWalletSignerKeys?.(submission.holderAccount) ?? [];
+        } catch {
+          return [];
+        }
+      })();
+      const presentedKey = submission.signerPublicKeyHex.toLowerCase();
+      if (!trustedKeys.some((k) => typeof k === "string" && k.toLowerCase() === presentedKey)) {
+        return {
+          valid: false,
+          reasonCode: "UNTRUSTED_ZKP_SIGNER",
+          errorCode: "ERR_INVALID_PROOF",
+          detail: `wallet-zkp signer key is not a trusted attestation key for holder '${submission.holderAccount}'.`,
           verifiedAtUtc,
           statementValid,
         };
