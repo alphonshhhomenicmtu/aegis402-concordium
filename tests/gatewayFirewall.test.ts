@@ -47,14 +47,16 @@ describe("Aegis402 Gateway Firewall, Sponsored @x402/concordium & Breaker Lab", 
       });
 
       // Unauthenticated protected call returns HTTP 402 with ZKP + x402 requirements
-      const challengeRes = await engine.evaluateProtectedRequest({
-        resourcePath: "/api/protected/alpha-signal",
-        tokenAddress: harness.tokenAddress,
-        intentProof: harness.intentProof,
-        intentSummary: `Step 1 discovery probe (${chain})`,
-        customRecord: harness.validRecord,
-        customCardRawText: harness.cardRawText,
-      });
+      const challengeRes = await engine.evaluateProtectedRequest(
+        await harness.attachIntent(engine, {
+          resourcePath: "/api/protected/alpha-signal",
+          tokenAddress: harness.tokenAddress,
+          intentProof: harness.intentProof,
+          intentSummary: `Step 1 discovery probe (${chain})`,
+          customRecord: harness.validRecord,
+          customCardRawText: harness.cardRawText,
+        }),
+      );
       expect(challengeRes.ok).toBe(false);
       expect(challengeRes.httpStatus).toBe(402);
       expect(challengeRes.paymentRequired?.accepts[0]?.extra.feePayer).toBe(
@@ -99,16 +101,18 @@ describe("Aegis402 Gateway Firewall, Sponsored @x402/concordium & Breaker Lab", 
         network: engine.networkCaip2,
       });
 
-      const allowRes = await engine.evaluateProtectedRequest({
-        resourcePath: "/api/protected/alpha-signal",
-        tokenAddress: harness.tokenAddress,
-        intentProof,
-        intentSummary: `Step 2 verified sponsored call (${chain})`,
-        zkpPresentation: zkpPres,
-        paymentPayload: x402Payload,
-        customRecord: harness.validRecord,
-        customCardRawText: harness.cardRawText,
-      });
+      const allowRes = await engine.evaluateProtectedRequest(
+        await harness.attachIntent(engine, {
+          resourcePath: "/api/protected/alpha-signal",
+          tokenAddress: harness.tokenAddress,
+          intentProof,
+          intentSummary: `Step 2 verified sponsored call (${chain})`,
+          zkpPresentation: zkpPres,
+          paymentPayload: x402Payload,
+          customRecord: harness.validRecord,
+          customCardRawText: harness.cardRawText,
+        }),
+      );
 
       expect(allowRes.ok).toBe(true);
       expect(allowRes.httpStatus).toBe(200);
@@ -118,17 +122,32 @@ describe("Aegis402 Gateway Firewall, Sponsored @x402/concordium & Breaker Lab", 
       expect(allowRes.paymentReceipt?.transactionHash).toMatch(/^[0-9a-f]{64}$/);
       expect(allowRes.auditRecord.decision).toBe("ALLOW");
       expect(verifyArticle12RecordIntegrity(allowRes.auditRecord)).toBe(true);
+      expect(allowRes.auditRecord.actionIntent.requestIntent.status).toBe("VERIFIED");
+      expect(allowRes.auditRecord.actionIntent.requestIntent.intentSummarySigned).toBe(true);
+      expect(allowRes.auditRecord.actionIntent.intentSignatureHex).not.toBe(
+        allowRes.auditRecord.actionIntent.cis8BindingSignatureHex,
+      );
     }
   });
 
-  it("enforces fail-closed protection across all 5 Adversarial Breaker Lab exploits", async () => {
-    const attacks: Array<{ id: BreakerAttackId; expectedStatus: number; expectedReason: string }> = [
-      { id: "rogue-unbound-key", expectedStatus: 403, expectedReason: "UNVERIFIED_EXTERNAL_KEY" },
-      { id: "tampered-agent-card", expectedStatus: 403, expectedReason: "CARD_HASH_MISMATCH" },
-      { id: "revoked-agent-badge", expectedStatus: 403, expectedReason: "BADGE_REVOKED" },
-      { id: "invalid-zkp-challenge", expectedStatus: 403, expectedReason: "MIN_AGE_NOT_MET" },
-      { id: "expired-overamount-x402", expectedStatus: 402, expectedReason: "transaction_expired" },
-    ];
+  it("enforces fail-closed protection across all 6 Adversarial Breaker Lab exploits", async () => {
+    const attacks: Array<{ id: BreakerAttackId; expectedStatus: number; expectedReason: string }> =
+      [
+        { id: "rogue-unbound-key", expectedStatus: 403, expectedReason: "UNVERIFIED_EXTERNAL_KEY" },
+        { id: "tampered-agent-card", expectedStatus: 403, expectedReason: "CARD_HASH_MISMATCH" },
+        { id: "revoked-agent-badge", expectedStatus: 403, expectedReason: "BADGE_REVOKED" },
+        { id: "invalid-zkp-challenge", expectedStatus: 403, expectedReason: "MIN_AGE_NOT_MET" },
+        {
+          id: "expired-overamount-x402",
+          expectedStatus: 402,
+          expectedReason: "transaction_expired",
+        },
+        {
+          id: "replayed-intent-signature",
+          expectedStatus: 403,
+          expectedReason: "INTENT_PAYMENT_MISMATCH",
+        },
+      ];
 
     for (const atk of attacks) {
       const res = await executeBreakerScenario(srv.engine, atk.id);

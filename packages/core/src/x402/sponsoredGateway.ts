@@ -45,6 +45,7 @@ import { ConcordiumRegistryClient, type RawAgentRecord } from "../registry/mcpCl
 import type {
   AegisErrorCode,
   Article12AuditRecord,
+  Article12RequestIntentEvidence,
   BadgeVerificationReport,
   BreakerAttackId,
   BreakerScenarioResult,
@@ -56,8 +57,23 @@ import type {
 } from "../types.js";
 import { ZkpVerifyAccessGate } from "../zkp/verifyAccess.js";
 import {
+  buildRequestIntentFields,
+  REQUEST_INTENT_CLOCK_SKEW_SECONDS,
+  REQUEST_INTENT_DOMAIN,
+  REQUEST_INTENT_MAX_LIFETIME_SECONDS,
+  REQUEST_INTENT_VERSION,
+  RequestIntentNonceCache,
+  signRequestIntentWithEvmKey,
+  signRequestIntentWithSolanaKey,
+  verifyRequestIntent,
+  type RequestIntentFields,
+  type RequestIntentReasonCode,
+  type SignedRequestIntent,
+} from "./requestIntent.js";
+import {
   AgentSpendCircuitBreaker,
   BoundedReplayCache,
+  canonicalConcordiumAccount,
   decodePltTransferFromPayload,
   validatePaymentAuthorizationBindings,
   type ReplayCacheOptions,
@@ -403,8 +419,11 @@ export async function buildSponsoredPltPaymentPayload(params: {
 export interface ProtectedGatewayRequest {
   resourcePath: string;
   tokenAddress: string;
+  /** Static CIS-8 key-binding proof. Identifies the key; it does not authorize this request. */
   intentProof: Cis8KeyBindingProof;
   intentSummary: string;
+  /** Per-request intent signed with the CIS-8 key. Required on the paid path. */
+  requestIntent?: SignedRequestIntent;
   sessionId?: string;
   zkpPresentation?: ZkpPresentationSubmission;
   paymentPayload?: PaymentPayload;
@@ -438,6 +457,36 @@ export interface ProtectedGatewayDecision {
 /** Server-authoritative x402 payment window (seconds) used for both 402 challenges and settlement. */
 export const SERVER_MAX_TIMEOUT_SECONDS = 120;
 
+function mapIntentReasonToErrorCode(reason: RequestIntentReasonCode): AegisErrorCode {
+  switch (reason) {
+    case "INTENT_SIGNATURE_REQUIRED":
+    case "INTENT_SIGNATURE_INVALID":
+      return "ERR_IDENTITY_UNVERIFIED";
+    case "INTENT_EXPIRED":
+    case "INTENT_NOT_YET_VALID":
+      return "ERR_EXPIRED";
+    case "INTENT_REPLAY":
+      return "ERR_REPLAY";
+    default:
+      return "ERR_INTENT_INVALID";
+  }
+}
+
+/** Machine-readable description of the per-request intent a client must sign. */
+export function describeRequestIntentRequirement() {
+  return {
+    domain: REQUEST_INTENT_DOMAIN,
+    version: REQUEST_INTENT_VERSION,
+    message:
+      "AEGIS402_INTENT|v1|network|resourcePath|tokenAddress|challengeId|nonce|issuedAt|expiresAt|ownerAccount|payerAccount|payToAccount|asset|amountAtomic|sha256(intentSummary)",
+    signWith: "The CIS-8 external key bound to the CIS-8004 badge (ethereum-personal-sign or solana-ed25519).",
+    accountForm: "Canonical alias-0 Base58",
+    maxLifetimeSeconds: REQUEST_INTENT_MAX_LIFETIME_SECONDS,
+    clockSkewSeconds: REQUEST_INTENT_CLOCK_SKEW_SECONDS,
+    nonce: "16 to 64 random bytes, lowercase hex, single use",
+  };
+}
+
 function mapFacilitatorReasonToErrorCode(reason: string): AegisErrorCode {
   if (reason.includes("expired") || reason.includes("expiry")) {
     return "ERR_EXPIRED";
@@ -467,6 +516,7 @@ export class Aegis402FirewallEngine {
   readonly auditLedger: Article12AuditLedger;
   readonly replayCache: BoundedReplayCache;
   readonly circuitBreaker: AgentSpendCircuitBreaker;
+  readonly intentNonceCache: RequestIntentNonceCache;
   readonly facilitatorScheme: ConcordiumFacilitatorScheme;
   readonly serverScheme: ConcordiumServerScheme;
   readonly settlementMode: X402SponsoredPaymentReceipt["mode"];
@@ -488,6 +538,7 @@ export class Aegis402FirewallEngine {
     replayCacheOptions?: ReplayCacheOptions;
     circuitBreaker?: AgentSpendCircuitBreaker;
     circuitBreakerOptions?: VelocityCapConfig;
+    intentNonceCache?: RequestIntentNonceCache;
     enforceSanctionsDenylist?: boolean;
     allowedJurisdictions?: readonly string[];
     blockedJurisdictions?: readonly string[];
@@ -522,6 +573,7 @@ export class Aegis402FirewallEngine {
         nowFn: this.nowFn,
         ...opts?.circuitBreakerOptions,
       });
+    this.intentNonceCache = opts?.intentNonceCache ?? new RequestIntentNonceCache();
     this.serverScheme = new ConcordiumServerScheme();
 
     if (opts?.liveFacilitator) {
@@ -606,6 +658,7 @@ export class Aegis402FirewallEngine {
       accepts: [requirements],
       extensions: {
         concordiumZkpPolicy: zkpPolicy,
+        aegisRequestIntent: describeRequestIntentRequirement(),
         trustedRegistry: {
           network: this.network,
           cis8004: `${cfg.cis8004Contract.index},${cfg.cis8004Contract.subindex}`,
@@ -615,10 +668,41 @@ export class Aegis402FirewallEngine {
     };
   }
 
+  /**
+   * Builds the intent fields a client must sign for a paid request on this engine, using the
+   * engine's own payTo, asset and price. Clients still sign locally with their CIS-8 key.
+   */
+  async buildRequestIntentFields(params: {
+    resourcePath: string;
+    tokenAddress: string;
+    challengeId: string;
+    ownerAccount: string;
+    payerAccount: string;
+    intentSummary: string;
+    nowEpochSeconds?: number;
+    lifetimeSeconds?: number;
+    nonceHex?: string;
+  }): Promise<RequestIntentFields> {
+    const requirements = await this.buildPaymentRequirements();
+    return buildRequestIntentFields({
+      ...params,
+      network: this.networkCaip2,
+      payToAccount: requirements.payTo,
+      asset: requirements.asset,
+      amountAtomic: requirements.amount,
+      nowEpochSeconds: params.nowEpochSeconds ?? Math.floor(this.nowFn() / 1000),
+    });
+  }
+
   async evaluateProtectedRequest(req: ProtectedGatewayRequest): Promise<ProtectedGatewayDecision> {
     const minAge = req.minAge ?? 18;
     const challengeId = req.zkpPresentation?.challengeId ?? "none";
     const nowMs = this.nowFn();
+    let intentEvidence: Article12RequestIntentEvidence = {
+      status: "NOT_EVALUATED",
+      reasonCode: "SKIPPED",
+      intentSummarySigned: false,
+    };
 
     const logDecision = (opts: {
       decision: "ALLOW" | "DENY";
@@ -639,7 +723,12 @@ export class Aegis402FirewallEngine {
         chain: req.intentProof.chain,
         agentAddress: req.intentProof.address,
         intentSummary: req.intentSummary,
-        intentSignatureHex: req.intentProof.proof.signature_hex,
+        intentSignatureHex:
+          typeof req.requestIntent?.signature_hex === "string"
+            ? req.requestIntent.signature_hex
+            : undefined,
+        cis8BindingSignatureHex: req.intentProof.proof.signature_hex,
+        requestIntent: intentEvidence,
         tokenAddress: req.tokenAddress,
         tokenId: opts.badgeReport?.tokenId,
         ownerAccount: opts.badgeReport?.ownerAccount,
@@ -722,7 +811,8 @@ export class Aegis402FirewallEngine {
 
     // Gate 2b: the CIS-8 proof must name the badge's accountable owner. Without this, a key
     // registered for one Concordium account could present itself on behalf of a different owner.
-    if (req.intentProof.concordiumAccount !== badgeReport.ownerAccount) {
+    const canonProofOwner = canonicalConcordiumAccount(req.intentProof.concordiumAccount);
+    if (canonProofOwner === null || canonProofOwner !== canonicalConcordiumAccount(badgeReport.ownerAccount)) {
       const auditRecord = logDecision({
         decision: "DENY",
         reasonCode: "CIS8_OWNER_MISMATCH",
@@ -880,6 +970,82 @@ export class Aegis402FirewallEngine {
         reasonCode: reason,
         errorCode: errCode,
         detail: bindingCheck.detail ?? "x402 payment authorization failed binding check.",
+        badgeReport,
+        auditRecord,
+      };
+    }
+
+    // Gate 4a: per-request intent signature. Verified fail-closed before any replay lock or
+    // budget reservation, so a replayed or tampered intent cannot spend the agent's caps.
+    const intentRes = await verifyRequestIntent(req.requestIntent, req.intentProof, {
+      network: this.networkCaip2,
+      resourcePath: req.resourcePath,
+      tokenAddress: req.tokenAddress,
+      challengeId: req.zkpPresentation.challengeId,
+      ownerAccount: badgeReport.ownerAccount ?? "",
+      payerAccount: bindingCheck.sender ?? "",
+      payToAccount: serverRequirements.payTo,
+      asset: serverRequirements.asset,
+      amountAtomic: (bindingCheck.amountAtomic ?? BigInt(serverRequirements.amount)).toString(),
+      intentSummary: req.intentSummary,
+      nowEpochSeconds: Math.floor(nowMs / 1000),
+    });
+    let intentReason: RequestIntentReasonCode = intentRes.reasonCode;
+    let intentStatus = intentRes.httpStatus;
+    let intentDetail = intentRes.detail;
+    if (intentRes.valid && req.requestIntent) {
+      const nonceKey = RequestIntentNonceCache.keyFor(
+        req.intentProof.externalKey.public_key_hex,
+        req.requestIntent.fields.nonce,
+      );
+      const fresh = this.intentNonceCache.consume(
+        nonceKey,
+        req.requestIntent.fields.expiresAt,
+        Math.floor(nowMs / 1000),
+      );
+      if (!fresh) {
+        intentReason = "INTENT_REPLAY";
+        intentStatus = 409;
+        intentDetail = "Request intent nonce was already used.";
+      }
+    }
+    const signedFields = req.requestIntent?.fields;
+    const safeIso = (sec: unknown) =>
+      Number.isSafeInteger(sec) && (sec as number) >= 0 && (sec as number) < 253402300800
+        ? new Date((sec as number) * 1000).toISOString()
+        : undefined;
+    intentEvidence = {
+      status: !req.requestIntent
+        ? "NOT_PRESENTED"
+        : intentReason === "INTENT_VERIFIED"
+          ? "VERIFIED"
+          : "REJECTED",
+      reasonCode: intentReason,
+      intentSummarySigned: intentReason === "INTENT_VERIFIED",
+      scheme: req.requestIntent?.scheme,
+      nonce: typeof signedFields?.nonce === "string" ? signedFields.nonce : undefined,
+      issuedAtUtc: safeIso(signedFields?.issuedAt),
+      expiresAtUtc: safeIso(signedFields?.expiresAt),
+      payloadSha256Hex: intentRes.payloadSha256Hex,
+    };
+    if (intentReason !== "INTENT_VERIFIED") {
+      const errCode = mapIntentReasonToErrorCode(intentReason);
+      const auditRecord = logDecision({
+        decision: "DENY",
+        reasonCode: intentReason,
+        errorCode: errCode,
+        badgeReport,
+        zkpValid: true,
+        zkpReasonCode: zkpRes.reasonCode,
+        zkpDigest: zkpRes.proofDigestHex,
+        settlement: null,
+      });
+      return {
+        ok: false,
+        httpStatus: intentStatus,
+        reasonCode: intentReason,
+        errorCode: errCode,
+        detail: intentDetail,
         badgeReport,
         auditRecord,
       };
@@ -1170,6 +1336,63 @@ export async function createMatchedTrustedAgentScenario(chain: ExternalChainKind
     status: "Active",
   };
 
+  /** Signs request-intent fields with this harness's CIS-8 key. */
+  const signIntent = async (fields: RequestIntentFields): Promise<SignedRequestIntent> =>
+    chain === "evm"
+      ? signRequestIntentWithEvmKey({ privateKeyHex: evmId.privateKeyHex, fields })
+      : signRequestIntentWithSolanaKey({ identity: solId, fields });
+
+  /**
+   * Builds and signs a request intent for `engine`, defaulting to this harness's badge,
+   * owner and payer. `mutate` lets adversarial tests change fields before signing.
+   */
+  const signIntentFor = async (
+    engine: Aegis402FirewallEngine,
+    params: {
+      challengeId: string;
+      intentSummary: string;
+      resourcePath?: string;
+      payerAccount?: string;
+      nowEpochSeconds?: number;
+      lifetimeSeconds?: number;
+      mutate?: (fields: RequestIntentFields) => RequestIntentFields;
+    },
+  ): Promise<SignedRequestIntent> => {
+    const fields = await engine.buildRequestIntentFields({
+      resourcePath: params.resourcePath ?? "/api/protected/alpha-signal",
+      tokenAddress,
+      challengeId: params.challengeId,
+      ownerAccount: ownerAcct,
+      payerAccount: params.payerAccount ?? payerAcct.accountAddress,
+      intentSummary: params.intentSummary,
+      nowEpochSeconds: params.nowEpochSeconds,
+      lifetimeSeconds: params.lifetimeSeconds,
+    });
+    return signIntent(params.mutate ? params.mutate(fields) : fields);
+  };
+
+  /**
+   * Returns `req` with a request intent signed by this harness's key. The payer is read from
+   * the attached x402 payload, so the intent matches what an honest agent would sign.
+   */
+  const attachIntent = async (
+    engine: Aegis402FirewallEngine,
+    req: ProtectedGatewayRequest,
+  ): Promise<ProtectedGatewayRequest> => {
+    const sender = (req.paymentPayload?.payload as { sender?: unknown } | undefined)?.sender;
+    const payerAccount =
+      typeof sender === "string" && canonicalConcordiumAccount(sender) ? sender : payerAcct.accountAddress;
+    return {
+      ...req,
+      requestIntent: await signIntentFor(engine, {
+        challengeId: req.zkpPresentation?.challengeId ?? "none",
+        intentSummary: req.intentSummary,
+        resourcePath: req.resourcePath,
+        payerAccount,
+      }),
+    };
+  };
+
   return {
     sponsorAcct,
     payerAcct,
@@ -1182,6 +1405,9 @@ export async function createMatchedTrustedAgentScenario(chain: ExternalChainKind
     intentProof,
     cardRawText,
     validRecord,
+    signIntent,
+    signIntentFor,
+    attachIntent,
   };
 }
 
@@ -1218,6 +1444,12 @@ export async function executeBreakerScenario(
     feePayer: harness.sponsorAcct.accountAddress,
     amountMicroCcd: baseEngine.priceMicroCcd,
     network: baseEngine.networkCaip2,
+  });
+
+  const validSummary = "Breaker Lab honest agent request";
+  const validIntent = await harness.signIntentFor(baseEngine, {
+    challengeId: validZkp.challengeId,
+    intentSummary: validSummary,
   });
 
   let expectedHttpStatus = 403;
@@ -1332,9 +1564,39 @@ export async function executeBreakerScenario(
         resourcePath: "/api/protected/alpha-signal",
         tokenAddress: harness.tokenAddress,
         intentProof: harness.intentProof,
-        intentSummary: "Expired sponsored tx attempting settlement past expiry window",
+        intentSummary: validSummary,
+        requestIntent: validIntent,
         zkpPresentation: validZkp,
         paymentPayload: expiredPayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      };
+      break;
+    }
+
+    case "replayed-intent-signature": {
+      title = "Replayed / Hijacked Request Intent";
+      expectedReasonCode = "INTENT_PAYMENT_MISMATCH";
+      // An attacker captures the honest agent's signed intent and pairs it with their own
+      // x402 payment to drain the honest agent's velocity and daily caps.
+      const attacker = createInMemoryEd25519ConcordiumAccount(55, 50_000_000n, 1n);
+      const attackerPayment = await buildSponsoredCcdPaymentPayload({
+        senderAddress: attacker.accountAddress,
+        senderPrivateKeyHex: attacker.privateKeyHex,
+        senderNonce: attacker.nonce,
+        payTo: harness.payToAcct,
+        feePayer: harness.sponsorAcct.accountAddress,
+        amountMicroCcd: baseEngine.priceMicroCcd,
+        network: baseEngine.networkCaip2,
+      });
+      req = {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: validSummary,
+        requestIntent: validIntent,
+        zkpPresentation: validZkp,
+        paymentPayload: attackerPayment,
         customRecord: harness.validRecord,
         customCardRawText: harness.cardRawText,
       };

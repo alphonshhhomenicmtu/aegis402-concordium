@@ -74,6 +74,7 @@ export function Article12LedgerPanel({ records, onRefresh, onDownloadBundle }: P
                 <th>Chain Agent</th>
                 <th>Badge / Owner</th>
                 <th>ZKP Gate</th>
+                <th>Request Intent</th>
                 <th>Record SHA-256</th>
               </tr>
             </thead>
@@ -95,6 +96,10 @@ export function Article12LedgerPanel({ records, onRefresh, onDownloadBundle }: P
                     {rec.identityAnchor.badgeValid ? "Active" : "Blocked"})
                   </td>
                   <td className="mono-left">{rec.zkpCompliance.reasonCode}</td>
+                  <td className="mono-left">
+                    {rec.actionIntent.requestIntent?.status ?? "LEGACY"}
+                    {rec.actionIntent.requestIntent?.intentSummarySigned ? " (summary signed)" : ""}
+                  </td>
                   <td className="mono-left">{rec.recordSha256Hex.slice(0, 16)}...</td>
                 </tr>
               ))}

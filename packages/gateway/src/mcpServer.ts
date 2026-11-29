@@ -6,7 +6,11 @@ import {
   Aegis402FirewallEngine,
   ConcordiumChainClient,
   ConcordiumRegistryClient,
+  buildRequestIntentMessage,
+  buildRequestIntentMessageHex,
   executeBreakerScenario,
+  verifyRequestIntentSignature,
+  type RequestIntentFields,
   type ConcordiumNetworkId,
 } from "@aegis402/core";
 
@@ -86,6 +90,62 @@ export function createAegisMcpServer(opts?: {
   );
 
   server.tool(
+    "build_request_intent_message",
+    "Build the per-request AEGIS402_INTENT v1 message an agent must sign with its CIS-8 key before a paid x402 call. Binds network, resource, badge, ZKP challenge, nonce, expiry, canonical owner/payer/payTo accounts, asset, amount and sha256(intentSummary). Returns the message only; signing happens in the agent's own wallet.",
+    {
+      resourcePath: z.string().default("/api/protected/alpha-signal"),
+      tokenAddress: z.string().min(4),
+      challengeId: z.string().min(4).describe("challengeId from the 402 concordiumZkpPolicy"),
+      ownerAccount: z.string().describe("Badge owner Concordium account (any alias)"),
+      payerAccount: z.string().describe("Concordium account that signs the x402 transfer (any alias)"),
+      intentSummary: z.string().min(1).max(2000),
+      lifetimeSeconds: z.number().int().min(1).max(300).optional().default(120),
+    },
+    async (params) => {
+      const fields = await engine.buildRequestIntentFields(params);
+      return okJson({
+        fields,
+        message: buildRequestIntentMessage(fields),
+        messageHex: buildRequestIntentMessageHex(fields),
+        signWith:
+          "ethereum-personal-sign over the raw message bytes (EVM) or Ed25519 over the raw bytes (Solana)",
+      });
+    },
+  );
+
+  server.tool(
+    "verify_request_intent_signature",
+    "Check that a signed AEGIS402_INTENT v1 verifies against a CIS-8 external key. Signature and structure only; the gateway also checks context, payment, expiry and nonce reuse.",
+    {
+      chain: z.enum(["evm", "solana"]),
+      address: z.string().describe("EVM 0x address or Solana Base58 address"),
+      concordiumAccount: z.string(),
+      namespace: z.string(),
+      keyType: z.enum(["secp256k1-uncompressed", "secp256k1-compressed", "ed25519"]),
+      publicKeyHex: z.string(),
+      fields: z.record(z.unknown()).describe("RequestIntentFields object as signed"),
+      scheme: z.enum(["ethereum-personal-sign", "solana-ed25519"]),
+      signatureHex: z.string(),
+    },
+    async (p) =>
+      okJson(
+        await verifyRequestIntentSignature(
+          {
+            fields: p.fields as unknown as RequestIntentFields,
+            scheme: p.scheme,
+            signature_hex: p.signatureHex,
+          },
+          {
+            chain: p.chain,
+            address: p.address,
+            concordiumAccount: p.concordiumAccount,
+            externalKey: { namespace: p.namespace, key_type: p.keyType, public_key_hex: p.publicKeyHex },
+          },
+        ),
+      ),
+  );
+
+  server.tool(
     "inspect_live_testnet_contracts",
     "Query Concordium Testnet gRPC v2 consensus status plus live CIS-8004 <12802,0> & CIS-8 <12801,0> contract info.",
     {},
@@ -102,6 +162,7 @@ export function createAegisMcpServer(opts?: {
         "revoked-agent-badge",
         "invalid-zkp-challenge",
         "expired-overamount-x402",
+        "replayed-intent-signature",
       ]),
     },
     async ({ attackId }) => okJson(await executeBreakerScenario(engine, attackId)),

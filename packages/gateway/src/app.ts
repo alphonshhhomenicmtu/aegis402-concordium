@@ -237,6 +237,16 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
       headerPayload = parsedHeader.payload;
     }
 
+    if (body?.intentSummary !== undefined && typeof body.intentSummary !== "string") {
+      res.status(400).json({
+        ok: false,
+        reasonCode: "INVALID_REQUEST",
+        errorCode: "ERR_MALFORMED_HEADER",
+        error: "intentSummary must be a string",
+      });
+      return;
+    }
+
     if (!body?.tokenAddress || !body?.intentProof) {
       res.status(400).json({
         ok: false,
@@ -291,18 +301,32 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
       return;
     }
 
-    const decision = await engine.evaluateProtectedRequest({
-      ...body,
-      customRecord: trustedRecord,
-      customCardRawText: trustedCard,
-      paymentPayload: body.paymentPayload ?? headerPayload,
-      sessionId:
-        body.sessionId ??
-        (typeof req.headers["x-aegis-session-id"] === "string"
-          ? req.headers["x-aegis-session-id"]
-          : undefined),
-      resourcePath: "/api/protected/alpha-signal",
-    });
+    let decision: Awaited<ReturnType<typeof engine.evaluateProtectedRequest>>;
+    try {
+      decision = await engine.evaluateProtectedRequest({
+        ...body,
+        intentSummary: body.intentSummary ?? "",
+        customRecord: trustedRecord,
+        customCardRawText: trustedCard,
+        paymentPayload: body.paymentPayload ?? headerPayload,
+        sessionId:
+          body.sessionId ??
+          (typeof req.headers["x-aegis-session-id"] === "string"
+            ? req.headers["x-aegis-session-id"]
+            : undefined),
+        resourcePath: "/api/protected/alpha-signal",
+      });
+    } catch (err) {
+      // Fail closed: an unexpected error never falls through to the resource.
+      res.status(500).json({
+        ok: false,
+        httpStatus: 500,
+        reasonCode: "GATEWAY_INTERNAL_ERROR",
+        errorCode: "ERR_PAYMENT_INVALID",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
     if (decision.paymentRequired) {
       res.setHeader(
         "PAYMENT-REQUIRED",
@@ -393,11 +417,26 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
       network: localEngine.networkCaip2,
     });
 
+    // Per-request intent: the agent signs this exact call (challenge, payer, payTo, amount,
+    // summary hash, nonce, expiry) with the same CIS-8 key, separate from the registration proof.
+    const intentSummary = `Cross-chain ${chain.toUpperCase()} agent x402 API request`;
+    const requestIntent = await harness.signIntent(
+      await localEngine.buildRequestIntentFields({
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        challengeId: zkpPresentation.challengeId,
+        ownerAccount: harness.ownerAcct,
+        payerAccount: harness.payerAcct.accountAddress,
+        intentSummary,
+      }),
+    );
+
     const decision = await localEngine.evaluateProtectedRequest({
       resourcePath: "/api/protected/alpha-signal",
       tokenAddress: harness.tokenAddress,
       intentProof,
-      intentSummary: `Cross-chain ${chain.toUpperCase()} agent x402 API request`,
+      intentSummary,
+      requestIntent,
       zkpPresentation,
       paymentPayload,
       minAge,
@@ -413,6 +452,7 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
       payment: decision.paymentReceipt,
       data: decision.resourceData,
       auditRecordId: decision.auditRecord.recordId,
+      requestIntent: decision.auditRecord.actionIntent.requestIntent,
       liveTestnetInspection,
       zkpAttestation: "simulated-fixture",
       settlementMode: decision.paymentReceipt?.mode ?? localEngine.settlementMode,
@@ -427,6 +467,7 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
       "revoked-agent-badge",
       "invalid-zkp-challenge",
       "expired-overamount-x402",
+      "replayed-intent-signature",
     ];
     if (!allowed.includes(attackId)) {
       res.status(400).json({ error: `Unsupported attackId '${attackId}'` });

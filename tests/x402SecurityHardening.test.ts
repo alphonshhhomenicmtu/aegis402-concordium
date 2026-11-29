@@ -86,16 +86,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
       network: engine.networkCaip2,
     });
 
-    const first = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Initial valid payment",
-      zkpPresentation: zkp1,
-      paymentPayload: payment,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const first = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Initial valid payment",
+        zkpPresentation: zkp1,
+        paymentPayload: payment,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(first.ok).toBe(true);
     expect(first.httpStatus).toBe(200);
 
@@ -105,16 +107,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
       holderAccount: harness.ownerAcct,
       provesMinAge: 21,
     });
-    const replay = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Replayed x402 payment payload",
-      zkpPresentation: zkp2,
-      paymentPayload: payment,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const replay = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Replayed x402 payment payload",
+        zkpPresentation: zkp2,
+        paymentPayload: payment,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
 
     expect(replay.ok).toBe(false);
     expect(replay.httpStatus).toBe(409);
@@ -184,16 +188,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
       expiryEpochSeconds: Math.floor(getClockMs() / 1000) - 5,
     });
 
-    const res = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Expired tx test",
-      zkpPresentation: zkp,
-      paymentPayload: expiredPayload,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Expired tx test",
+        zkpPresentation: zkp,
+        paymentPayload: expiredPayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
 
     expect(res.ok).toBe(false);
     expect(res.httpStatus).toBe(402);
@@ -220,16 +226,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
       expiryEpochSeconds: Math.floor(getClockMs() / 1000) + 3_600, // 1 hour > 600s max
     });
 
-    const res = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Far-future expiry tx test",
-      zkpPresentation: zkp,
-      paymentPayload: farFuturePayload,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Far-future expiry tx test",
+        zkpPresentation: zkp,
+        paymentPayload: farFuturePayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
 
     expect(res.ok).toBe(false);
     expect(res.httpStatus).toBe(402);
@@ -258,16 +266,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
       network: engine.networkCaip2,
     });
 
-    const res = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Client accepted.amount downgrade attack",
-      zkpPresentation: zkp,
-      paymentPayload: underpayPayload,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Client accepted.amount downgrade attack",
+        zkpPresentation: zkp,
+        paymentPayload: underpayPayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
 
     expect(res.ok).toBe(false);
     expect(res.httpStatus).toBe(402);
@@ -297,16 +307,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
     });
     divertedPayload.accepted.payTo = harness.payToAcct;
 
-    const res = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Diverted recipient attack",
-      zkpPresentation: zkp,
-      paymentPayload: divertedPayload,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Diverted recipient attack",
+        zkpPresentation: zkp,
+        paymentPayload: divertedPayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
 
     expect(res.ok).toBe(false);
     expect(res.httpStatus).toBe(402);
@@ -337,16 +349,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
     // Attacker spoofs outer accepted.asset to "USDR" while inner tx is native CCD transfer
     ccdInsteadOfUsdr.accepted.asset = "USDR";
 
-    const res = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Asset substitution attack",
-      zkpPresentation: zkp,
-      paymentPayload: ccdInsteadOfUsdr,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Asset substitution attack",
+        zkpPresentation: zkp,
+        paymentPayload: ccdInsteadOfUsdr,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
 
     expect(res.ok).toBe(false);
     expect(res.httpStatus).toBe(402);
@@ -373,16 +387,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
     });
     (mismatchSenderPayload.payload as { sender: string }).sender = makeTestnetFixtureAddress(91);
 
-    const res1 = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Sender mismatch test",
-      zkpPresentation: zkp,
-      paymentPayload: mismatchSenderPayload,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res1 = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Sender mismatch test",
+        zkpPresentation: zkp,
+        paymentPayload: mismatchSenderPayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(res1.ok).toBe(false);
     expect(res1.reasonCode).toBe("sender_header_mismatch");
     expect(res1.errorCode).toBe("ERR_PAYMENT_INVALID");
@@ -409,16 +425,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
       network: selfPayEngine.networkCaip2,
     });
     selfPayPayload.accepted.asset = "CCD";
-    const res2 = await selfPayEngine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Self transfer test",
-      zkpPresentation: zkpSelf,
-      paymentPayload: selfPayPayload,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res2 = await selfPayEngine.evaluateProtectedRequest(
+      await harness.attachIntent(selfPayEngine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Self transfer test",
+        zkpPresentation: zkpSelf,
+        paymentPayload: selfPayPayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(res2.ok).toBe(false);
     expect(res2.reasonCode).toBe("sender_as_recipient");
     expect(res2.errorCode).toBe("ERR_PAYMENT_INVALID");
@@ -491,16 +509,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
         amountMicroCcd: engine.priceAtomic,
         network: engine.networkCaip2,
       });
-      const okRes = await engine.evaluateProtectedRequest({
-        resourcePath: "/api/protected/alpha-signal",
-        tokenAddress: harness.tokenAddress,
-        intentProof: harness.intentProof,
-        intentSummary: `Velocity call #${i + 1}`,
-        zkpPresentation: zkp,
-        paymentPayload: pay,
-        customRecord: harness.validRecord,
-        customCardRawText: harness.cardRawText,
-      });
+      const okRes = await engine.evaluateProtectedRequest(
+        await harness.attachIntent(engine, {
+          resourcePath: "/api/protected/alpha-signal",
+          tokenAddress: harness.tokenAddress,
+          intentProof: harness.intentProof,
+          intentSummary: `Velocity call #${i + 1}`,
+          zkpPresentation: zkp,
+          paymentPayload: pay,
+          customRecord: harness.validRecord,
+          customCardRawText: harness.cardRawText,
+        }),
+      );
       expect(okRes.ok).toBe(true);
     }
 
@@ -519,16 +539,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
       amountMicroCcd: engine.priceAtomic,
       network: engine.networkCaip2,
     });
-    const blocked = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Velocity call #3 (exceeds limit)",
-      zkpPresentation: zkp3,
-      paymentPayload: pay3,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const blocked = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Velocity call #3 (exceeds limit)",
+        zkpPresentation: zkp3,
+        paymentPayload: pay3,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(blocked.ok).toBe(false);
     expect(blocked.httpStatus).toBe(429);
     expect(blocked.errorCode).toBe("ERR_CAP_EXCEEDED");
@@ -541,16 +563,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
       holderAccount: harness.ownerAcct,
       provesMinAge: 21,
     });
-    const recovered = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Post-window recovery call",
-      zkpPresentation: zkp4,
-      paymentPayload: pay3,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const recovered = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Post-window recovery call",
+        zkpPresentation: zkp4,
+        paymentPayload: pay3,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(recovered.ok).toBe(true);
     expect(recovered.httpStatus).toBe(200);
   });
@@ -584,16 +608,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
           network: engine.networkCaip2,
           expiryEpochSeconds: Math.floor(getClockMs() / 1000) + 120,
         });
-        const res = await engine.evaluateProtectedRequest({
-          resourcePath: "/api/protected/alpha-signal",
-          tokenAddress: harness.tokenAddress,
-          intentProof: harness.intentProof,
-          intentSummary: `Spend #${i + 1}`,
-          zkpPresentation: zkp,
-          paymentPayload: pay,
-          customRecord: harness.validRecord,
-          customCardRawText: harness.cardRawText,
-        });
+        const res = await engine.evaluateProtectedRequest(
+          await harness.attachIntent(engine, {
+            resourcePath: "/api/protected/alpha-signal",
+            tokenAddress: harness.tokenAddress,
+            intentProof: harness.intentProof,
+            intentSummary: `Spend #${i + 1}`,
+            zkpPresentation: zkp,
+            paymentPayload: pay,
+            customRecord: harness.validRecord,
+            customCardRawText: harness.cardRawText,
+          }),
+        );
         expect(res.ok).toBe(true);
       }
 
@@ -613,16 +639,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
         network: engine.networkCaip2,
         expiryEpochSeconds: Math.floor(getClockMs() / 1000) + 120,
       });
-      const capRes = await engine.evaluateProtectedRequest({
-        resourcePath: "/api/protected/alpha-signal",
-        tokenAddress: harness.tokenAddress,
-        intentProof: harness.intentProof,
-        intentSummary: "Exceeds 24h spend cap",
-        zkpPresentation: zkpCap,
-        paymentPayload: payCap,
-        customRecord: harness.validRecord,
-        customCardRawText: harness.cardRawText,
-      });
+      const capRes = await engine.evaluateProtectedRequest(
+        await harness.attachIntent(engine, {
+          resourcePath: "/api/protected/alpha-signal",
+          tokenAddress: harness.tokenAddress,
+          intentProof: harness.intentProof,
+          intentSummary: "Exceeds 24h spend cap",
+          zkpPresentation: zkpCap,
+          paymentPayload: payCap,
+          customRecord: harness.validRecord,
+          customCardRawText: harness.cardRawText,
+        }),
+      );
       expect(capRes.ok).toBe(false);
       expect(capRes.httpStatus).toBe(429);
       expect(capRes.errorCode).toBe("ERR_CAP_EXCEEDED");
@@ -647,16 +675,18 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
         network: engine.networkCaip2,
         expiryEpochSeconds: Math.floor(getClockMs() / 1000) + 120,
       });
-      const nextDayRes = await engine.evaluateProtectedRequest({
-        resourcePath: "/api/protected/alpha-signal",
-        tokenAddress: harness.tokenAddress,
-        intentProof: harness.intentProof,
-        intentSummary: "Next UTC day spend",
-        zkpPresentation: zkpNextDay,
-        paymentPayload: payNextDay,
-        customRecord: harness.validRecord,
-        customCardRawText: harness.cardRawText,
-      });
+      const nextDayRes = await engine.evaluateProtectedRequest(
+        await harness.attachIntent(engine, {
+          resourcePath: "/api/protected/alpha-signal",
+          tokenAddress: harness.tokenAddress,
+          intentProof: harness.intentProof,
+          intentSummary: "Next UTC day spend",
+          zkpPresentation: zkpNextDay,
+          paymentPayload: payNextDay,
+          customRecord: harness.validRecord,
+          customCardRawText: harness.cardRawText,
+        }),
+      );
       expect(nextDayRes.ok).toBe(true);
 
       // Round-trip encode/decode helper sanity check
@@ -681,22 +711,24 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
     });
 
     // Fire 8 simultaneous evaluations with distinct valid ZKP challenges but the SAME x402 payment payload
-    const parallelCalls = Array.from({ length: 8 }, (_, idx) => {
+    const parallelCalls = Array.from({ length: 8 }, async (_, idx) => {
       const zkp = engine.zkpGate.buildDeterministicFixturePresentation({
         policy: engine.zkpGate.issueChallenge({ minAge: 18 }),
         holderAccount: harness.ownerAcct,
         provesMinAge: 21,
       });
-      return engine.evaluateProtectedRequest({
-        resourcePath: "/api/protected/alpha-signal",
-        tokenAddress: harness.tokenAddress,
-        intentProof: harness.intentProof,
-        intentSummary: `Concurrent race attempt #${idx}`,
-        zkpPresentation: zkp,
-        paymentPayload: sharedPay,
-        customRecord: harness.validRecord,
-        customCardRawText: harness.cardRawText,
-      });
+      return engine.evaluateProtectedRequest(
+        await harness.attachIntent(engine, {
+          resourcePath: "/api/protected/alpha-signal",
+          tokenAddress: harness.tokenAddress,
+          intentProof: harness.intentProof,
+          intentSummary: `Concurrent race attempt #${idx}`,
+          zkpPresentation: zkp,
+          paymentPayload: sharedPay,
+          customRecord: harness.validRecord,
+          customCardRawText: harness.cardRawText,
+        }),
+      );
     });
 
     const outcomes = await Promise.all(parallelCalls);

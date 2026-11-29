@@ -232,6 +232,10 @@ async function main() {
       tokenAddress: scenario.tokenAddress,
       intentProof,
       intentSummary: "Dry-run EVM agent x402 call",
+      requestIntent: await scenario.signIntentFor(dryEngine, {
+        challengeId: zkp.challengeId,
+        intentSummary: "Dry-run EVM agent x402 call",
+      }),
       zkpPresentation: zkp,
       paymentPayload: payload,
       customRecord: scenario.validRecord,

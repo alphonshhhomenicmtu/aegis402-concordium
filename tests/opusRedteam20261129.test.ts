@@ -49,7 +49,9 @@ describe("Opus red-team 2026-11-29 — fail-closed regressions", () => {
 
     // Attacker mints a fresh Ed25519 key and signs a fully bound digest claiming age 99.
     const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
-    const pubHex = Buffer.from(publicKey.export({ format: "der", type: "spki" }).subarray(-32)).toString("hex");
+    const pubHex = Buffer.from(
+      publicKey.export({ format: "der", type: "spki" }).subarray(-32),
+    ).toString("hex");
     const claims = {
       challengeId: policy.challengeId,
       challengeHex: policy.challengeHex,
@@ -77,7 +79,8 @@ describe("Opus red-team 2026-11-29 — fail-closed regressions", () => {
 
     // The same proof passes only once the operator pins that key as a trust anchor for the holder.
     const anchored = new ZkpVerifyAccessGate({
-      resolveTrustedWalletSignerKeys: (acct) => (acct === harness.ownerAcct ? [pubHex.toUpperCase()] : []),
+      resolveTrustedWalletSignerKeys: (acct) =>
+        acct === harness.ownerAcct ? [pubHex.toUpperCase()] : [],
     });
     const p2 = anchored.issueChallenge({ minAge: 21 });
     const c2 = { ...claims, challengeId: p2.challengeId, challengeHex: p2.challengeHex };
@@ -94,15 +97,17 @@ describe("Opus red-team 2026-11-29 — fail-closed regressions", () => {
 
   it("denies a CIS-8 proof whose concordiumAccount is not the badge owner", async () => {
     const { harness, payerAcct, engine, fixtureZkp } = await makeEngine();
-    const res = await engine.evaluateProtectedRequest({
-      resourcePath: RESOURCE,
-      tokenAddress: harness.tokenAddress,
-      intentProof: { ...harness.intentProof, concordiumAccount: payerAcct.accountAddress },
-      intentSummary: "Owner substitution",
-      zkpPresentation: fixtureZkp(),
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: RESOURCE,
+        tokenAddress: harness.tokenAddress,
+        intentProof: { ...harness.intentProof, concordiumAccount: payerAcct.accountAddress },
+        intentSummary: "Owner substitution",
+        zkpPresentation: fixtureZkp(),
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(res.ok).toBe(false);
     expect(res.httpStatus).toBe(403);
     expect(res.reasonCode).toBe("CIS8_OWNER_MISMATCH");
@@ -124,16 +129,18 @@ describe("Opus red-team 2026-11-29 — fail-closed regressions", () => {
       expiryEpochSeconds: nowSec + 500, // inside the SDK 600 s cap, outside the 120 s server window
       maxTimeoutSeconds: 600,
     });
-    const res = await engine.evaluateProtectedRequest({
-      resourcePath: RESOURCE,
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Expiry window inflation",
-      zkpPresentation: fixtureZkp(),
-      paymentPayload: payment,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: RESOURCE,
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Expiry window inflation",
+        zkpPresentation: fixtureZkp(),
+        paymentPayload: payment,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(res.ok).toBe(false);
     expect(res.reasonCode).toBe("expiry_too_far_in_future");
     expect(res.errorCode).toBe("ERR_EXPIRED");
@@ -154,16 +161,18 @@ describe("Opus red-team 2026-11-29 — fail-closed regressions", () => {
       amountMicroCcd: engine.priceAtomic,
       network: engine.networkCaip2,
     });
-    const res = await engine.evaluateProtectedRequest({
-      resourcePath: RESOURCE,
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Alias self-transfer",
-      zkpPresentation: fixtureZkp(),
-      paymentPayload: payment,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: RESOURCE,
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Alias self-transfer",
+        zkpPresentation: fixtureZkp(),
+        paymentPayload: payment,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(res.ok).toBe(false);
     expect(res.reasonCode).toBe("sender_as_recipient");
   });
@@ -181,7 +190,10 @@ describe("Opus red-team 2026-11-29 — fail-closed regressions", () => {
         amountMicroCcd: engine.priceAtomic,
         network: engine.networkCaip2,
       });
-    const base = validatePaymentAuthorizationBindings(await build(payerAcct.accountAddress), requirements);
+    const base = validatePaymentAuthorizationBindings(
+      await build(payerAcct.accountAddress),
+      requirements,
+    );
     const alias = validatePaymentAuthorizationBindings(
       await build(aliasOf(payerAcct.accountAddress, 42)),
       requirements,
@@ -203,19 +215,22 @@ describe("Opus red-team 2026-11-29 — fail-closed regressions", () => {
       amountMicroCcd: engine.priceAtomic,
       network: engine.networkCaip2,
     });
-    const tx = (payment.payload as { signedTransaction: { header: { nonce: unknown } } }).signedTransaction;
+    const tx = (payment.payload as { signedTransaction: { header: { nonce: unknown } } })
+      .signedTransaction;
     tx.header.nonce = typeof tx.header.nonce === "string" ? "2" : 2;
 
-    const res = await engine.evaluateProtectedRequest({
-      resourcePath: RESOURCE,
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Forged signature",
-      zkpPresentation: fixtureZkp(),
-      paymentPayload: payment,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: RESOURCE,
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Forged signature",
+        zkpPresentation: fixtureZkp(),
+        paymentPayload: payment,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(res.ok).toBe(false);
     expect(res.httpStatus).toBe(402);
     expect(res.paymentReceipt).toBeUndefined();

@@ -15,6 +15,7 @@ import {
 } from "@concordium/web-sdk";
 import { getExplorerTxUrl } from "@x402/concordium";
 import { verifyArticle12RecordIntegrity } from "../audit/article12.js";
+import { signRequestIntentWithEvmKey } from "../x402/requestIntent.js";
 import { CONCORDIUM_BADGE_EXTENSION_URI, CONCORDIUM_NETWORKS } from "../constants.js";
 import {
   buildLocalCis8CanonicalBytesHex,
@@ -680,6 +681,17 @@ export async function runOfflineTestnetPreflight(opts?: {
     tokenAddress,
     intentProof: evmProof,
     intentSummary: "Offline preflight sponsored CCD settlement",
+    requestIntent: await signRequestIntentWithEvmKey({
+      privateKeyHex: evmIdentity.privateKeyHex,
+      fields: await ccdEngine.buildRequestIntentFields({
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress,
+        challengeId: zkpPres1.challengeId,
+        ownerAccount: ownerCheck.internal.address,
+        payerAccount: payerMem.accountAddress,
+        intentSummary: "Offline preflight sponsored CCD settlement",
+      }),
+    }),
     sessionId: "preflight-session-ccd",
     zkpPresentation: zkpPres1,
     paymentPayload: ccdPayload,
@@ -739,6 +751,17 @@ export async function runOfflineTestnetPreflight(opts?: {
     tokenAddress,
     intentProof: evmProof,
     intentSummary: "Offline preflight sponsored USDR PLT settlement",
+    requestIntent: await signRequestIntentWithEvmKey({
+      privateKeyHex: evmIdentity.privateKeyHex,
+      fields: await pltEngine.buildRequestIntentFields({
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress,
+        challengeId: zkpPres2.challengeId,
+        ownerAccount: ownerCheck.internal.address,
+        payerAccount: payerMem.accountAddress,
+        intentSummary: "Offline preflight sponsored USDR PLT settlement",
+      }),
+    }),
     sessionId: "preflight-session-plt",
     minAge: 21,
     zkpPresentation: zkpPres2,

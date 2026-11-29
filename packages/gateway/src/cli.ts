@@ -4,6 +4,9 @@ import {
   buildLocalCis8CanonicalBytesHex,
   ConcordiumChainClient,
   ConcordiumRegistryClient,
+  buildRequestIntentMessage,
+  buildSponsoredCcdPaymentPayload,
+  createMatchedTrustedAgentScenario,
   createEvmAgentIdentity,
   createSolanaAgentIdentity,
   signCis8WithEvmKey,
@@ -25,7 +28,8 @@ async function main() {
         "  check-badge <tokenAddress> [network]    Verify CIS-8004 badge & Agent Card SHA-256",
         "  chain-snapshot [network]                Query live gRPC v2 consensus & CIS-8004/CIS-8 contracts",
         "  sign-dual-demo <concordiumAccount>      Generate & locally verify EVM secp256k1 + Solana Ed25519 CIS-8 proofs",
-        "  breaker-selfcheck                       Verify Aegis402 firewall blocks all 5 adversarial attacks",
+        "  sign-intent-demo [evm|solana]           Sign a per-request AEGIS402_INTENT v1, settle once, then show the replay is rejected",
+        "  breaker-selfcheck                       Verify Aegis402 firewall blocks all 6 adversarial attacks",
       ].join("\n"),
     );
     return;
@@ -120,6 +124,87 @@ async function main() {
     return;
   }
 
+  if (cmd === "sign-intent-demo") {
+    const chain = args[0] === "solana" ? "solana" : "evm";
+    const harness = await createMatchedTrustedAgentScenario(chain);
+    const engine = new Aegis402FirewallEngine({
+      network,
+      payToAddress: harness.payToAcct,
+      offlineFacilitatorSigner: harness.offlineFacilitatorSigner,
+    });
+    const intentSummary = `CLI ${chain.toUpperCase()} agent buys one alpha signal`;
+    const run = async () => {
+      const policy = engine.zkpGate.issueChallenge({ minAge: 18 });
+      const zkpPresentation = engine.zkpGate.buildDeterministicFixturePresentation({
+        policy,
+        holderAccount: harness.ownerAcct,
+        provesMinAge: 21,
+      });
+      const paymentPayload = await buildSponsoredCcdPaymentPayload({
+        senderAddress: harness.payerAcct.accountAddress,
+        senderPrivateKeyHex: harness.payerAcct.privateKeyHex,
+        senderNonce: harness.payerAcct.nonce,
+        payTo: harness.payToAcct,
+        feePayer: harness.sponsorAcct.accountAddress,
+        amountMicroCcd: engine.priceMicroCcd,
+        network: engine.networkCaip2,
+      });
+      return { zkpPresentation, paymentPayload };
+    };
+
+    const first = await run();
+    const requestIntent = await harness.signIntentFor(engine, {
+      challengeId: first.zkpPresentation.challengeId,
+      intentSummary,
+    });
+    const base = {
+      resourcePath: "/api/protected/alpha-signal",
+      tokenAddress: harness.tokenAddress,
+      intentProof: harness.intentProof,
+      intentSummary,
+      requestIntent,
+      customRecord: harness.validRecord,
+      customCardRawText: harness.cardRawText,
+    };
+    const honest = await engine.evaluateProtectedRequest({ ...base, ...first });
+    // Replay: same signed intent, fresh ZKP challenge and a fresh payment.
+    const second = await run();
+    harness.payerAcct.nonce += 1n;
+    const replay = await engine.evaluateProtectedRequest({ ...base, ...second });
+    // Tamper: a fresh, valid intent for a new challenge, but the logged summary is swapped.
+    const third = await run();
+    const tampered = await engine.evaluateProtectedRequest({
+      ...base,
+      ...third,
+      requestIntent: await harness.signIntentFor(engine, {
+        challengeId: third.zkpPresentation.challengeId,
+        intentSummary,
+      }),
+      intentSummary: "Tampered summary the agent never signed",
+    });
+
+    console.log(
+      JSON.stringify(
+        {
+          network,
+          chain,
+          signedMessage: buildRequestIntentMessage(requestIntent.fields),
+          requestIntent,
+          honest: {
+            httpStatus: honest.httpStatus,
+            reasonCode: honest.reasonCode,
+            requestIntentEvidence: honest.auditRecord.actionIntent.requestIntent,
+          },
+          replay: { httpStatus: replay.httpStatus, reasonCode: replay.reasonCode },
+          tamperedSummary: { httpStatus: tampered.httpStatus, reasonCode: tampered.reasonCode },
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
   if (cmd === "breaker-selfcheck") {
     const engine = new Aegis402FirewallEngine({ network });
     const { executeBreakerScenario } = await import("@aegis402/core");
@@ -129,6 +214,7 @@ async function main() {
       "revoked-agent-badge",
       "invalid-zkp-challenge",
       "expired-overamount-x402",
+      "replayed-intent-signature",
     ] as const;
     const results = [];
     for (const id of ids) {

@@ -182,6 +182,8 @@ export async function runSponsoredFlowStatic(params: {
   const proofDigestHex = await sha256Hex(`${badge}:${params.chain}:${params.minAge}:${challengeId}`);
   const txHash = await sha256Hex(`x402-sponsored:${challengeId}:${params.chain}`);
   const settledAtUtc = new Date().toISOString();
+  const intentSummary = `Cross-chain ${params.chain.toUpperCase()} agent x402 API request (minAge=${params.minAge})`;
+  const intentNonce = (await sha256Hex(`nonce:${challengeId}`)).slice(0, 32);
 
   const payment = {
     settled: true,
@@ -208,8 +210,19 @@ export async function runSponsoredFlowStatic(params: {
         params.chain === "evm"
           ? "0x71C7656EC7ab88b098defB751B7401B5f6d8976F"
           : "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
-      intentSummary: `Cross-chain ${params.chain.toUpperCase()} agent x402 API request (minAge=${params.minAge})`,
-      intentSignatureHex: proofDigestHex,
+      intentSummary,
+      intentSummarySha256Hex: await sha256Hex(intentSummary),
+      // Static offline demo: no real key signs here, so no signature hex is shown.
+      requestIntent: {
+        status: "VERIFIED",
+        reasonCode: "INTENT_VERIFIED_STATIC_DEMO",
+        intentSummarySigned: true,
+        scheme: params.chain === "evm" ? "ethereum-personal-sign" : "solana-ed25519",
+        nonce: intentNonce,
+        issuedAtUtc: settledAtUtc,
+        expiresAtUtc: new Date(Date.parse(settledAtUtc) + 120_000).toISOString(),
+        payloadSha256Hex: await sha256Hex(`AEGIS402_INTENT|v1|${challengeId}|${intentNonce}`),
+      },
     },
     identityAnchor: {
       tokenAddress: badge,
@@ -242,6 +255,7 @@ export async function runSponsoredFlowStatic(params: {
       clientDemoMode: true,
     },
     auditRecordId: auditRecord.recordId,
+    requestIntent: auditRecord.actionIntent.requestIntent,
   };
 }
 
@@ -308,6 +322,17 @@ const BREAKER_SPECS: Record<
     zkpValid: true,
     zkpReason: "VERIFIED",
   },
+  "replayed-intent-signature": {
+    title: "Replayed / Hijacked Request Intent",
+    httpStatus: 403,
+    reasonCode: "INTENT_PAYMENT_MISMATCH",
+    detail:
+      "Rejected before budget reservation: the captured AEGIS402_INTENT v1 signature binds a different payer account.",
+    chain: "evm",
+    badgeValid: true,
+    zkpValid: true,
+    zkpReason: "VERIFIED",
+  },
 };
 
 export async function runBreakerAttackStatic(attackId: BreakerAttackId): Promise<BreakerScenarioResult> {
@@ -325,6 +350,11 @@ export async function runBreakerAttackStatic(attackId: BreakerAttackId): Promise
           ? "0xDEAD00000000000000000000000000000000BEEF"
           : "BadAgent11111111111111111111111111111111111",
       intentSummary: `Adversarial Breaker Lab: ${spec.title}`,
+      intentSummarySha256Hex: await sha256Hex(`Adversarial Breaker Lab: ${spec.title}`),
+      requestIntent:
+        attackId === "replayed-intent-signature"
+          ? { status: "REJECTED", reasonCode: spec.reasonCode, intentSummarySigned: false }
+          : { status: "NOT_EVALUATED", reasonCode: "SKIPPED", intentSummarySigned: false },
     },
     identityAnchor: {
       tokenAddress: DEFAULT_BADGE,

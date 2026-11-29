@@ -433,18 +433,20 @@ describe("Concordium Web3 ID / ZK Attribute Proof Policy Hardening", () => {
       countryOfResidence: "SY",
       nationality: "SY",
     });
-    const blockedJurisdiction = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Sanctioned jurisdiction request",
-      sessionId: "sess-grant-audit-1",
-      minAge: 21,
-      zkpPresentation: sanctionedZkp,
-      paymentPayload: payment,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const blockedJurisdiction = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Sanctioned jurisdiction request",
+        sessionId: "sess-grant-audit-1",
+        minAge: 21,
+        zkpPresentation: sanctionedZkp,
+        paymentPayload: payment,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(blockedJurisdiction.ok).toBe(false);
     expect(blockedJurisdiction.httpStatus).toBe(403);
     expect(blockedJurisdiction.errorCode).toBe("ERR_JURISDICTION_BLOCKED");
@@ -459,18 +461,20 @@ describe("Concordium Web3 ID / ZK Attribute Proof Policy Hardening", () => {
       countryOfResidence: "CH",
       nationality: "CH",
     });
-    const crossSessionBlocked = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Cross-session ZKP replay attempt",
-      sessionId: "sess-attacker-hijack",
-      minAge: 21,
-      zkpPresentation: validZkp,
-      paymentPayload: payment,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const crossSessionBlocked = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Cross-session ZKP replay attempt",
+        sessionId: "sess-attacker-hijack",
+        minAge: 21,
+        zkpPresentation: validZkp,
+        paymentPayload: payment,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(crossSessionBlocked.ok).toBe(false);
     expect(crossSessionBlocked.httpStatus).toBe(403);
     expect(crossSessionBlocked.errorCode).toBe("ERR_REPLAY");

@@ -3,6 +3,7 @@ import { EU_AI_ACT_ARTICLE_REF, type ConcordiumNetworkId } from "../constants.js
 import type {
   AegisErrorCode,
   Article12AuditRecord,
+  Article12RequestIntentEvidence,
   ExternalChainKind,
   X402SponsoredPaymentReceipt,
 } from "../types.js";
@@ -16,7 +17,11 @@ export interface BuildArticle12RecordInput {
   chain: ExternalChainKind;
   agentAddress: string;
   intentSummary: string;
+  /** Per-request intent signature, only when the client presented a signed intent. */
   intentSignatureHex?: string;
+  /** Static CIS-8 registration signature. Logged for traceability, never as intent. */
+  cis8BindingSignatureHex?: string;
+  requestIntent?: Article12RequestIntentEvidence;
   tokenAddress: string;
   tokenId?: string;
   ownerAccount?: string;
@@ -74,7 +79,17 @@ export function buildArticle12AuditRecord(input: BuildArticle12RecordInput): Art
       chain: input.chain,
       agentAddress: input.agentAddress,
       intentSummary: input.intentSummary,
+      intentSummarySha256Hex: crypto
+        .createHash("sha256")
+        .update(typeof input.intentSummary === "string" ? input.intentSummary : "", "utf8")
+        .digest("hex"),
       intentSignatureHex: input.intentSignatureHex,
+      cis8BindingSignatureHex: input.cis8BindingSignatureHex,
+      requestIntent: input.requestIntent ?? {
+        status: "NOT_EVALUATED",
+        reasonCode: "SKIPPED",
+        intentSummarySigned: false,
+      },
     },
     identityAnchor: {
       tokenAddress: input.tokenAddress,

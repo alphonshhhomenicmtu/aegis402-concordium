@@ -193,6 +193,7 @@ export function App() {
       "revoked-agent-badge",
       "invalid-zkp-challenge",
       "expired-overamount-x402",
+      "replayed-intent-signature",
     ];
     for (const id of ids) {
       await handleRunAttack(id);
@@ -261,7 +262,7 @@ export function App() {
         <div className="telemetry-cell">
           <span className="telemetry-label">Compliance &amp; Security</span>
           <span className="telemetry-value">
-            {blockedCount}/5 Guards Verified · {auditRecords.length} Art. 12 Seals
+            {blockedCount}/6 Guards Verified · {auditRecords.length} Art. 12 Seals
           </span>
         </div>
       </section>
@@ -301,7 +302,7 @@ export function App() {
         </button>
         <button className={`tab-btn ${tab === "breaker" ? "active" : ""}`} onClick={() => setTab("breaker")}>
           <Flame size={14} />
-          Adversarial Breaker Lab ({Object.keys(breakerResults).length}/5)
+          Adversarial Breaker Lab ({Object.keys(breakerResults).length}/6)
         </button>
         <button className={`tab-btn ${tab === "ledger" ? "active" : ""}`} onClick={() => setTab("ledger")}>
           <FileCheck2 size={14} />

@@ -20,13 +20,20 @@ EVM (secp256k1) / Solana (ed25519) Agent
    ├─► 2. Concordium CIS-8004 <12802,0> & CIS-8 <12801,0> Badge + Card SHA-256 Gate
    ├─► 3. Session-Bound Verify & Access ZKP Gate (age >= 18/21 + ISO-3166 sanctions policy, zero PII)
    ├─► 4. Hardened @x402/concordium 9-Rule Facilitator (V1 Sponsored CCD + USDR/EURR PLTs, LRU replay lock, spend caps)
-   └─► 5. EU AI Act Art. 12 SHA-256 Sealed Audit Record + Interactive 5-Attack Breaker Lab
+   │      └─ 4a. Per-request AEGIS402_INTENT v1 signature, checked before any replay lock or budget
+   └─► 5. EU AI Act Art. 12 SHA-256 Sealed Audit Record + Interactive 6-Attack Breaker Lab
 ```
 
-## Protocol security hardening (55/55 tests on 2026-11-29)
+## Protocol security hardening (64/64 tests on 2026-11-29)
 
-`npm test` (Vitest 3.2.7) passed **55/55** across 12 files. Two of those tests, in `tests/liveTestnetRead.test.ts`, are live read-only calls to Testnet gRPC and the hosted agent-registry MCP. They read public CIS-8004 badge `#1517` (`JyP9YMpZiLonUUpnUG9Xc`). That badge's agent URI is `erintipiter-pixel/trusted-agent-receipts`. It is a public registry sample. This repository has no `docs/live-testnet-receipt.json` and no CCDExplorer transaction hash from a wallet we control. `npm run demo:live-testnet -- --dry-run` does not broadcast. `--register-only` sends one `CIS-8004.register` update and was not run here. A mint plus sponsored settlement still needs three Testnet `.export` wallets and `npm run demo:live-testnet` without `--dry-run`. The narrated MP4 is a console walkthrough. It is not that missing receipt.
+`npm test` (Vitest 3.2.7) passed **64/64** across 13 files. Two of those tests, in `tests/liveTestnetRead.test.ts`, are live read-only calls to Testnet gRPC and the hosted agent-registry MCP. They read public CIS-8004 badge `#1517` (`JyP9YMpZiLonUUpnUG9Xc`). That badge's agent URI is `erintipiter-pixel/trusted-agent-receipts`. It is a public registry sample. This repository has no `docs/live-testnet-receipt.json` and no CCDExplorer transaction hash from a wallet we control. `npm run demo:live-testnet -- --dry-run` does not broadcast. `--register-only` sends one `CIS-8004.register` update and was not run here. A mint plus sponsored settlement still needs three Testnet `.export` wallets and `npm run demo:live-testnet` without `--dry-run`. The narrated MP4 is a console walkthrough. It is not that missing receipt.
 
+- **Per-request intent signature (`AEGIS402_INTENT` v1)**:
+  - The CIS-8 registration signature only shows that a key belongs to a Concordium account. It is public once registered, so it no longer authorizes anything. For every paid call the agent signs `AEGIS402_INTENT|v1|network|resourcePath|tokenAddress|challengeId|nonce|issuedAt|expiresAt|ownerAccount|payerAccount|payToAccount|asset|amountAtomic|sha256(intentSummary)` with the same CIS-8 key (`ethereum-personal-sign` or `solana-ed25519`). Accounts are signed in canonical alias-0 form.
+  - The gateway checks it after the x402 binding check and before the replay lock and the velocity/daily-cap reservation. It fails closed on: no intent (`INTENT_SIGNATURE_REQUIRED`), bad signature, rogue key or wrong scheme (`INTENT_SIGNATURE_INVALID`), another challenge, resource, badge or owner (`INTENT_CONTEXT_MISMATCH`), a swapped `intentSummary` (`INTENT_SUMMARY_MISMATCH`), an expired, future-dated or over-300 s window (`INTENT_EXPIRED` / `INTENT_NOT_YET_VALID` / `INTENT_WINDOW_TOO_LONG`), another payer, recipient, asset or amount (`INTENT_PAYMENT_MISMATCH`), and a reused nonce (`INTENT_REPLAY`, 409).
+  - A replayer who pays with their own account can no longer drain an honest agent's caps. `tests/requestIntentP1.test.ts` shows the hijacked call settling with HTTP 200 when the gate is switched off, and blocked with 403 when it is on.
+  - Art. 12 records now keep the two signatures apart. `intentSignatureHex` is the per-request signature and `cis8BindingSignatureHex` is the static key binding. Each record also stores `intentSummarySha256Hex` and a `requestIntent` block (status, reason, nonce, window, signed payload SHA-256, and `intentSummarySigned`).
+  - The 402 challenge advertises the format under `extensions.aegisRequestIntent`. The CLI has `sign-intent-demo [evm|solana]`. The MCP server adds `build_request_intent_message` (it returns the message to sign; keys never reach the server) and `verify_request_intent_signature`. The web console shows the intent status, nonce and expiry, and Breaker Lab attack 6 replays a hijacked intent.
 - **x402 Payment Authorization & PLT Settlement**:
   - Server-authoritative binding of `payTo`, exact atomic `amount`, `feePayer`, `network`, and `CCD` vs CBOR `TokenUpdate` PLT (`USDR` / `EURR`) token ID and decimals (`ERR_PAYMENT_INVALID`).
   - Bounded O(1) LRU + TTL replay cache with synchronous in-flight locks preventing both sequential nonce reuse and concurrent `Promise.all` settlement races (`ERR_REPLAY`).
@@ -43,7 +50,7 @@ EVM (secp256k1) / Solana (ed25519) Agent
 
 ## Workspace Packages
 
-- [`packages/core`](packages/core): Cross-chain CIS-8 key signers (`viem` EVM + `node:crypto` Solana Ed25519), Concordium Testnet gRPC v2 client (`@concordium/web-sdk`), hosted Agent Registry MCP client (`network: "testnet"`), hardened ZKP `IdStatementBuilder` gate, `@x402/concordium` V1 sponsored `CCD` + PLT gateway/facilitator engine, replay cache & spend-cap circuit breakers, offline Testnet preflight validator, 5-attack Breaker Lab harness, and EU AI Act Art. 12 compliance ledger.
+- [`packages/core`](packages/core): Cross-chain CIS-8 key signers (`viem` EVM + `node:crypto` Solana Ed25519), Concordium Testnet gRPC v2 client (`@concordium/web-sdk`), hosted Agent Registry MCP client (`network: "testnet"`), hardened ZKP `IdStatementBuilder` gate, `@x402/concordium` V1 sponsored `CCD` + PLT gateway/facilitator engine, replay cache & spend-cap circuit breakers, offline Testnet preflight validator, 6-attack Breaker Lab harness, and EU AI Act Art. 12 compliance ledger.
 - [`packages/gateway`](packages/gateway): Express HTTP gateway (`/.well-known/agent-card.json`, `/api/verify-badge`, `/api/chain-snapshot`, `/api/protected/alpha-signal`, `/api/facilitator/{supported,verify,settle}`, `/api/breaker/run`, `/api/audit/export`), custom `aegis402-mcp` stdio MCP server (`@modelcontextprotocol/sdk`), and CLI (`aegis402-cli`).
 - [`packages/web`](packages/web): React 19 + Vite console with explicit settlement mode badging (`live-testnet-bft` vs `facilitator-verified-simulated`), interactive Breaker Lab, and Art. 12 JSON export.
 

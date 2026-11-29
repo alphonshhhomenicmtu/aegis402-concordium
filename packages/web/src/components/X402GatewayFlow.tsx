@@ -16,6 +16,15 @@ interface GatewayCallResponse {
     asset?: string;
   };
   auditRecordId?: string;
+  requestIntent?: {
+    status: string;
+    reasonCode: string;
+    intentSummarySigned: boolean;
+    scheme?: string;
+    nonce?: string;
+    expiresAtUtc?: string;
+    payloadSha256Hex?: string;
+  };
 }
 
 interface Props {
@@ -68,7 +77,9 @@ export function X402GatewayFlow({
       <p className="card-desc">
         Executes a full HTTP 402 flow: requests <code>/api/protected/alpha-signal</code>, validates
         CIS-8004 + CIS-8 key, answers <code>IdStatementBuilder(minAge={minAge})</code> ZKP
-        challenge, and settles atomic <code>CCD</code> via V1 Sponsored x402 Transaction.
+        challenge, verifies a per-request <code>AEGIS402_INTENT v1</code> signature (nonce, expiry,
+        payer, payTo, amount and summary hash) before any budget is reserved, and settles atomic{" "}
+        <code>CCD</code> via V1 Sponsored x402 Transaction.
       </p>
 
       <div style={{ display: "grid", gap: 10, marginBottom: 14 }}>
@@ -120,6 +131,38 @@ export function X402GatewayFlow({
 
       {lastResponse && (
         <div>
+          {lastResponse.requestIntent && (
+            <div className="kv-list" style={{ marginBottom: 12 }}>
+              <div className="kv-row">
+                <span className="kv-label">Per-Request Intent</span>
+                <span
+                  className={`pill ${
+                    lastResponse.requestIntent.status === "VERIFIED" ? "pill-live" : "pill-deny"
+                  }`}
+                >
+                  {lastResponse.requestIntent.status} · {lastResponse.requestIntent.reasonCode}
+                </span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-label">Intent Scheme</span>
+                <span className="mono">{lastResponse.requestIntent.scheme ?? "N/A"}</span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-label">Single-Use Nonce</span>
+                <span className="mono">{lastResponse.requestIntent.nonce ?? "N/A"}</span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-label">Intent Expires</span>
+                <span className="mono">{lastResponse.requestIntent.expiresAtUtc ?? "N/A"}</span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-label">Signed Payload SHA-256</span>
+                <span className="mono">
+                  {lastResponse.requestIntent.payloadSha256Hex?.slice(0, 24) ?? "N/A"}...
+                </span>
+              </div>
+            </div>
+          )}
           {lastResponse.payment && (
             <div className="kv-list" style={{ marginBottom: 12 }}>
               <div className="kv-row">

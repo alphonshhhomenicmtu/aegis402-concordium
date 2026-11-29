@@ -41,20 +41,20 @@ Aegis402 places a **fail-closed 5-stage firewall** in front of any HTTP or MCP A
 ```
 EVM (secp256k1) / Solana (ed25519) Agent
    │
-   ├─► 1. Sign Intent (ethereum-personal-sign / solana-ed25519)
+   ├─► 1. Sign a per-request AEGIS402_INTENT v1 (ethereum-personal-sign / solana-ed25519)
    ├─► 2. Concordium CIS-8004 <12802,0> & CIS-8 <12801,0> Badge + Card SHA-256 Gate
    ├─► 3. Zero-Knowledge Verify & Access Gate (IdStatementBuilder, zero PII retained)
    ├─► 4. Hardened @x402/concordium Facilitator (V1 Sponsored CCD + USDR/EURR PLTs)
-   └─► 5. EU AI Act Art. 12 SHA-256 Sealed Audit Record + Interactive 5-Attack Breaker Lab
+   └─► 5. EU AI Act Art. 12 SHA-256 Sealed Audit Record + Interactive 6-Attack Breaker Lab
 ```
 
-### Testnet reads, 55 tests, and what is not on-chain yet
+### Testnet reads, 64 tests, and what is not on-chain yet
 - **Network the code targets (`ccd:4221332d34e1694168c2a0c0b3fd0f27`)**:
   - CIS-8004 registry contract index: `<12802,0>`
   - CIS-8 key contract index: `<12801,0>`
   - Public badge the live read test queries: `#1517` (`JyP9YMpZiLonUUpnUG9Xc`), agent URI `erintipiter-pixel/trusted-agent-receipts`. That token is not this repository.
 - **No settlement receipt yet**: `docs/live-testnet-receipt.json` is absent. There is no `https://ccdexplorer.io/testnet/transaction/<hash>` from a wallet this project controls. The narrated file above is the console cut. It does not show our own register or x402 transaction.
-- **`npm test` on 2026-11-29**: Vitest 3.2.7, 12 files, **55 passed / 55**. Two tests are live read-only gRPC and MCP checks. The rest run offline, including the CIS-8004 `register` parameter vector and the 3-wallet preflight. `npm run demo:live-testnet -- --dry-run` does not broadcast (exit 0 on 2026-11-28). `--register-only` / `--single-tx` is the one-transaction register path and was not executed for this packet.
+- **`npm test` on 2026-11-29**: Vitest 3.2.7, 13 files, **64 passed / 64**. The 9 new tests in `tests/requestIntentP1.test.ts` cover the per-request intent signature: a replayed signature, a reused nonce, a tampered `intentSummary`, expired and over-long windows, the wrong recipient, amount, asset or payer, a rogue key, and the budget DoS. Two tests are live read-only gRPC and MCP checks. The rest run offline, including the CIS-8004 `register` parameter vector and the 3-wallet preflight. `npm run demo:live-testnet -- --dry-run` does not broadcast (exit 0 on 2026-11-28). `--register-only` / `--single-tx` is the one-transaction register path and was not executed for this packet.
 - **Commands**:
   ```bash
   npm run typecheck

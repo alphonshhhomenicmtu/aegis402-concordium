@@ -64,7 +64,12 @@ describe("Concordium PLT (USDR / EURR) Sponsored x402 Settlement End-to-End", ()
       const decodedChallenge = JSON.parse(
         Buffer.from(paymentReqHeaderB64!, "base64").toString("utf8"),
       ) as {
-        accepts: Array<{ asset: string; amount: string; payTo: string; extra: { feePayer: string } }>;
+        accepts: Array<{
+          asset: string;
+          amount: string;
+          payTo: string;
+          extra: { feePayer: string };
+        }>;
         extensions: { concordiumZkpPolicy: ZkpChallengePolicy };
       };
       expect(decodedChallenge.accepts[0]?.asset).toBe("USDR");
@@ -104,6 +109,10 @@ describe("Concordium PLT (USDR / EURR) Sponsored x402 Settlement End-to-End", ()
           tokenAddress: harness.tokenAddress,
           intentProof: harness.intentProof,
           intentSummary: "Step 2 USDR PLT sponsored settlement",
+          requestIntent: await harness.signIntentFor(engine, {
+            challengeId: zkpPres.challengeId,
+            intentSummary: "Step 2 USDR PLT sponsored settlement",
+          }),
           minAge: 21,
           enforceSanctionsDenylist: true,
           zkpPresentation: zkpPres,
@@ -173,17 +182,19 @@ describe("Concordium PLT (USDR / EURR) Sponsored x402 Settlement End-to-End", ()
       network: engine.networkCaip2,
     });
 
-    const res = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Solana agent EURR PLT settlement",
-      requireEuResidency: true,
-      zkpPresentation: zkp,
-      paymentPayload: eurrPayload,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Solana agent EURR PLT settlement",
+        requireEuResidency: true,
+        zkpPresentation: zkp,
+        paymentPayload: eurrPayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
 
     expect(res.ok).toBe(true);
     expect(res.httpStatus).toBe(200);
@@ -226,16 +237,18 @@ describe("Concordium PLT (USDR / EURR) Sponsored x402 Settlement End-to-End", ()
       network: engine.networkCaip2,
     });
 
-    const res = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Underfunded PLT balance check",
-      zkpPresentation: zkp,
-      paymentPayload: usdrPayload,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Underfunded PLT balance check",
+        zkpPresentation: zkp,
+        paymentPayload: usdrPayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
 
     expect(res.ok).toBe(false);
     expect(res.httpStatus).toBe(402);
@@ -270,16 +283,18 @@ describe("Concordium PLT (USDR / EURR) Sponsored x402 Settlement End-to-End", ()
       holderAccount: harness.ownerAcct,
       provesMinAge: 22,
     });
-    const res1 = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Wrong PLT decimals attack",
-      zkpPresentation: zkp1,
-      paymentPayload: wrongDecimalsPayload,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res1 = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Wrong PLT decimals attack",
+        zkpPresentation: zkp1,
+        paymentPayload: wrongDecimalsPayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(res1.ok).toBe(false);
     expect(res1.reasonCode).toBe("invalid_token_amount_decimals");
     expect(res1.errorCode).toBe("ERR_PAYMENT_INVALID");
@@ -296,16 +311,18 @@ describe("Concordium PLT (USDR / EURR) Sponsored x402 Settlement End-to-End", ()
       holderAccount: harness.ownerAcct,
       provesMinAge: 22,
     });
-    const res2 = await engine.evaluateProtectedRequest({
-      resourcePath: "/api/protected/alpha-signal",
-      tokenAddress: harness.tokenAddress,
-      intentProof: harness.intentProof,
-      intentSummary: "Corrupted CBOR PLT payload",
-      zkpPresentation: zkp2,
-      paymentPayload: corruptedCborPayload,
-      customRecord: harness.validRecord,
-      customCardRawText: harness.cardRawText,
-    });
+    const res2 = await engine.evaluateProtectedRequest(
+      await harness.attachIntent(engine, {
+        resourcePath: "/api/protected/alpha-signal",
+        tokenAddress: harness.tokenAddress,
+        intentProof: harness.intentProof,
+        intentSummary: "Corrupted CBOR PLT payload",
+        zkpPresentation: zkp2,
+        paymentPayload: corruptedCborPayload,
+        customRecord: harness.validRecord,
+        customCardRawText: harness.cardRawText,
+      }),
+    );
     expect(res2.ok).toBe(false);
     expect(res2.reasonCode).toBe("invalid_token_operations");
     expect(res2.errorCode).toBe("ERR_PAYMENT_INVALID");

@@ -20,6 +20,7 @@ export type AegisErrorCode =
   | "ERR_MALFORMED_HEADER"
   | "ERR_PAYMENT_INVALID"
   | "ERR_IDENTITY_UNVERIFIED"
+  | "ERR_INTENT_INVALID"
   | "ERR_PAYMENT_REQUIRED";
 
 export interface Cis8ExternalKey {
@@ -182,7 +183,13 @@ export interface Article12AuditRecord {
     chain: ExternalChainKind;
     agentAddress: string;
     intentSummary: string;
+    /** SHA-256 of intentSummary. Compare with requestIntent.intentSummarySha256Hex. */
+    intentSummarySha256Hex: string;
+    /** Per-request intent signature. Present only when the client sent a signed intent. */
     intentSignatureHex?: string;
+    /** Static CIS-8 key-binding signature (registration proof). It does not authorize a request. */
+    cis8BindingSignatureHex?: string;
+    requestIntent: Article12RequestIntentEvidence;
   };
   identityAnchor: {
     tokenAddress: string;
@@ -203,12 +210,26 @@ export interface Article12AuditRecord {
   recordSha256Hex: string;
 }
 
+export interface Article12RequestIntentEvidence {
+  /** VERIFIED: signature and every binding checked. REJECTED: presented but failed. NOT_PRESENTED: no intent. NOT_EVALUATED: request denied before the intent gate. */
+  status: "VERIFIED" | "REJECTED" | "NOT_PRESENTED" | "NOT_EVALUATED";
+  reasonCode: string;
+  /** True only when the agent's signature covers intentSummarySha256Hex. */
+  intentSummarySigned: boolean;
+  scheme?: Cis8ProofScheme;
+  nonce?: string;
+  issuedAtUtc?: string;
+  expiresAtUtc?: string;
+  payloadSha256Hex?: string;
+}
+
 export type BreakerAttackId =
   | "rogue-unbound-key"
   | "tampered-agent-card"
   | "revoked-agent-badge"
   | "invalid-zkp-challenge"
-  | "expired-overamount-x402";
+  | "expired-overamount-x402"
+  | "replayed-intent-signature";
 
 export interface BreakerScenarioResult {
   attackId: BreakerAttackId;

@@ -42,6 +42,13 @@ const ATTACK_CATALOG: Array<{
     description:
       "Sends an expired or under-paying V1 sponsored transaction to trigger ExactConcordiumScheme 9-rule rejection.",
   },
+  {
+    id: "replayed-intent-signature",
+    title: "6. Replayed / Hijacked Request Intent",
+    guard: "AEGIS402_INTENT v1 Per-Request Signature",
+    description:
+      "Reuses an honest agent's signed intent with the attacker's own x402 payment to drain the agent's spending caps.",
+  },
 ];
 
 interface Props {
@@ -59,10 +66,10 @@ export function BreakerLabPanel({ results, runningId, onRunAttack, onRunAll }: P
   return (
     <section className="card">
       <div className="card-header">
-        <h2>3. Adversarial Breaker Lab (5 Fail-Closed Guard Proofs)</h2>
+        <h2>3. Adversarial Breaker Lab (6 Fail-Closed Guard Proofs)</h2>
         <button className="btn btn-danger" onClick={onRunAll} disabled={runningId !== null}>
           <Flame size={14} />
-          {runningId ? `Running ${runningId}...` : "Run All 5 Attacks"}
+          {runningId ? `Running ${runningId}...` : "Run All 6 Attacks"}
         </button>
       </div>
       <p className="card-desc">
@@ -77,7 +84,7 @@ export function BreakerLabPanel({ results, runningId, onRunAttack, onRunAll }: P
         </div>
         <div className="metric-card">
           <div className="metric-num" style={{ color: "var(--ok)" }}>
-            {blockedCount} / 5
+            {blockedCount} / 6
           </div>
           <div className="metric-label">Fail-Closed Blocked</div>
         </div>

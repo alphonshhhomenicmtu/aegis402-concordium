@@ -42,3 +42,25 @@ Coverage that was already present and still passes: exact replay (409), concurre
 - Test counts are updated to 55/55 across 12 files (2026-11-29) in `README.md` and `SUBMISSION_READY.md`.
 - The hardening list now covers alias canonicalization, the fixed server window, the wallet-zkp trust anchor and the CIS-8 owner binding.
 - The honest disclosures about simulated settlement and the missing live receipt are unchanged. They are still accurate.
+
+## Follow-up (2026-11-29): open P1 #1 closed with a per-request intent signature
+
+**What changed.** The static CIS-8 registration proof now only identifies the key. Every paid request also carries `requestIntent`, an `AEGIS402_INTENT` v1 message signed with that same CIS-8 key:
+
+`AEGIS402_INTENT|v1|network|resourcePath|tokenAddress|challengeId|nonce|issuedAt|expiresAt|ownerAccount|payerAccount|payToAccount|asset|amountAtomic|sha256(intentSummary)`
+
+The message differs a little from the one recommended above. It binds the payer, recipient, asset and amount directly instead of `challengeId` alone. It adds a client nonce and a validity window (at most 300 s, with 30 s of skew). It signs accounts in canonical alias-0 form, and rejects any field that contains the `|` separator, so two field sets can never serialize to the same message.
+
+**Where it is checked.** Gate 4a in `Aegis402FirewallEngine.evaluateProtectedRequest` runs after `validatePaymentAuthorizationBindings` and before the replay lock and `circuitBreaker.reserve`. The checks run in this order: structure, signature against the badge-bound CIS-8 key, context, summary hash, time, payment fields, then nonce consumption. The nonce is consumed only after the signature verifies, so unsigned input cannot burn nonces. Code: `packages/core/src/x402/requestIntent.ts`.
+
+**Art. 12 log.** `intentSignatureHex` now holds only the per-request signature. The static proof moves to `cis8BindingSignatureHex`. Each record adds `intentSummarySha256Hex` and `requestIntent.{status, reasonCode, intentSummarySigned, nonce, issuedAtUtc, expiresAtUtc, payloadSha256Hex}`, so an auditor can see whether the logged summary was actually signed.
+
+**Clients.** The 402 challenge advertises the format under `extensions.aegisRequestIntent`. Added: `aegis402-cli sign-intent-demo`, the MCP tools `build_request_intent_message` and `verify_request_intent_signature`, web console intent evidence, and Breaker Lab attack 6, `replayed-intent-signature`.
+
+**Bug found along the way.** A JSON body without `intentSummary` threw inside the new audit hash. The Express route had no try/catch, so the request hung until the client timed out. Fixed in three places: the hash input is guarded, the route returns 400 for a non-string summary, and an unexpected engine error now returns a fail-closed 500.
+
+**Tests.** `tests/requestIntentP1.test.ts` adds 9 tests: honest EVM and Solana, static-proof-only, a replayed signature plus a reused nonce, a tampered summary, expired/future/over-long windows, the wrong recipient/amount/asset/payer, post-signing edits, a rogue key, the wrong scheme and non-canonical accounts, the budget DoS, and the HTTP route. With Gate 4a disabled, the budget-DoS test's hijacked call settles with HTTP 200. With the gate enabled it gets 403. Full suite: 64/64 across 13 files. Typecheck and build are clean.
+
+**Still open.**
+- **P2 #2 (unchanged):** the ZKP challenge is consumed at Gate 3, before Gate 4a. Someone who intercepts an honest request can therefore burn that request's challenge, and the agent has to fetch a new one. They still cannot spend the agent's budget.
+- **Info #4:** the intent nonce cache is in process memory, like the replay cache. The 300 s window caps how long a nonce has to be remembered, but several replicas would need a shared store.
