@@ -129,7 +129,7 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
     expect(verifyArticle12RecordIntegrity(replay.auditRecord)).toBe(true);
   });
 
-  it("maintains bounded O(1) LRU eviction in BoundedReplayCache without exceeding maxEntries", () => {
+  it("enforces fail-closed capacity guard in BoundedReplayCache without evicting unexpired nonces", () => {
     let nowMs = 1_700_000_000_000;
     const cache = new BoundedReplayCache({ maxEntries: 3, ttlMs: 60_000, nowFn: () => nowMs });
 
@@ -140,20 +140,25 @@ describe("x402 Protocol Hardening — Replay Cache, Authoritative Binding, Heade
     }
     expect(cache.size).toBe(3);
 
-    // Touch k1 (refreshes LRU position so k2 becomes oldest)
-    expect(cache.tryAcquire(["k1"]).allowed).toBe(false);
-
-    // Insert k4 -> evicts k2 (oldest), keeping k1, k3, k4
-    expect(cache.tryAcquire(["k4"]).allowed).toBe(true);
-    cache.commit(["k4"]);
+    // Flooding a 4th distinct key before TTL expires fails closed instead of evicting k1/k2/k3
+    const flood = cache.tryAcquire(["k4"]);
+    expect(flood.allowed).toBe(false);
+    expect(flood.errorCode).toBe("ERR_REPLAY");
+    expect(flood.reasonCode).toBe("REPLAY_CACHE_CAPACITY_EXCEEDED");
+    expect(flood.httpStatus).toBe(503);
     expect(cache.size).toBe(3);
 
+    // Every original unexpired key remains protected against replay
     expect(cache.tryAcquire(["k1"]).allowed).toBe(false);
+    expect(cache.tryAcquire(["k2"]).allowed).toBe(false);
     expect(cache.tryAcquire(["k3"]).allowed).toBe(false);
-    expect(cache.tryAcquire(["k4"]).allowed).toBe(false);
-    const k2Reacquire = cache.tryAcquire(["k2"]);
-    expect(k2Reacquire.allowed).toBe(true);
-    cache.abort(["k2"]);
+
+    // Once TTL elapses, expired entries prune cleanly and new acquisitions succeed
+    nowMs += 60_001;
+    const afterExpiry = cache.tryAcquire(["k4"]);
+    expect(afterExpiry.allowed).toBe(true);
+    cache.commit(["k4"]);
+    expect(cache.size).toBe(1);
   });
 
   it("expires BoundedReplayCache entries deterministically once ttlMs elapses", () => {

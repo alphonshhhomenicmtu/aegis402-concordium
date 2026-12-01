@@ -405,7 +405,7 @@ async function main() {
     asset: "CCD",
     amount: liveEngine.priceMicroCcd,
     payTo: payToAddress,
-    maxTimeoutSeconds: 600,
+    maxTimeoutSeconds: 120,
     extra: {
       sponsored: true,
       feePayer: sponsorWallet.address,

@@ -28,15 +28,16 @@ export function Article12LedgerPanel({ records, onRefresh, onDownloadBundle }: P
       </div>
 
       <p className="card-desc">
-        Every request produces a SHA-256 sealed audit trail linking external EVM/Solana key, CIS-8004
-        accountable owner, zero-PII ZKP decision, and x402 settlement outcome (Regulation (EU)
-        2024/1689 Art. 12).
+        Every request appends to a tamper-evident SHA-256 hash chain (<code>seq</code>,{" "}
+        <code>prevHash</code>, <code>recordSha256Hex</code>) linking external EVM/Solana key,
+        CIS-8004 accountable owner, zero-PII ZKP decision, and x402 settlement outcome (Regulation
+        (EU) 2024/1689 Art. 12).
       </p>
 
       <div className="metrics-bar">
         <div className="metric-card">
           <div className="metric-num">{records.length}</div>
-          <div className="metric-label">Sealed Records</div>
+          <div className="metric-label">Chained Records</div>
         </div>
         <div className="metric-card">
           <div className="metric-num" style={{ color: "var(--ok)" }}>
@@ -51,10 +52,10 @@ export function Article12LedgerPanel({ records, onRefresh, onDownloadBundle }: P
           <div className="metric-label">DENY Blocks</div>
         </div>
         <div className="metric-card">
-          <div className="metric-num" style={{ fontSize: 14, paddingTop: 4 }}>
-            Reg. (EU) 2024/1689
+          <div className="metric-num" style={{ fontSize: 14, paddingTop: 4, color: "var(--ok)" }}>
+            SHA-256 Hash Chain
           </div>
-          <div className="metric-label">Article 12 Traceability</div>
+          <div className="metric-label">Reg. (EU) 2024/1689 Art. 12</div>
         </div>
       </div>
 
@@ -68,6 +69,7 @@ export function Article12LedgerPanel({ records, onRefresh, onDownloadBundle }: P
           <table className="audit-table">
             <thead>
               <tr>
+                <th>Seq</th>
                 <th>Time (UTC)</th>
                 <th>Decision</th>
                 <th>Reason Code</th>
@@ -75,12 +77,14 @@ export function Article12LedgerPanel({ records, onRefresh, onDownloadBundle }: P
                 <th>Badge / Owner</th>
                 <th>ZKP Gate</th>
                 <th>Request Intent</th>
+                <th>Prev Hash</th>
                 <th>Record SHA-256</th>
               </tr>
             </thead>
             <tbody>
               {records.map((rec) => (
                 <tr key={rec.recordId}>
+                  <td className="mono-left">#{rec.seq}</td>
                   <td className="mono-left">{rec.timestampUtc.replace("T", " ").slice(0, 19)}</td>
                   <td>
                     <span className={`pill ${rec.decision === "ALLOW" ? "pill-live" : "pill-deny"}`}>
@@ -100,6 +104,7 @@ export function Article12LedgerPanel({ records, onRefresh, onDownloadBundle }: P
                     {rec.actionIntent.requestIntent?.status ?? "LEGACY"}
                     {rec.actionIntent.requestIntent?.intentSummarySigned ? " (summary signed)" : ""}
                   </td>
+                  <td className="mono-left">{rec.prevHash.slice(0, 12)}...</td>
                   <td className="mono-left">{rec.recordSha256Hex.slice(0, 16)}...</td>
                 </tr>
               ))}

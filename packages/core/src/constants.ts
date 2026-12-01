@@ -61,3 +61,19 @@ export const CONCORDIUM_BADGE_EXTENSION_URI =
 export const ERC8004_REGISTRATION_TYPE =
   "https://eips.ethereum.org/EIPS/eip-8004#registration-v1";
 export const EU_AI_ACT_ARTICLE_REF = "Regulation (EU) 2024/1689 Art. 12";
+
+/**
+ * Unified request-scoped expiry and replay-protection windows.
+ *
+ * - All three interactive request lifetimes (x402 payment window, AEGIS402_INTENT v1 lifetime,
+ *   and ZKP Verify & Access challenge TTL) are reconciled to 120 seconds, strictly inside the
+ *   `@x402/concordium` Rule 7 SDK ceiling (`MAX_EXPIRY_OFFSET_SECONDS = 600` s).
+ * - Payment replay entries (`ERR_REPLAY`) are retained for 900 seconds (15 minutes), strictly
+ *   exceeding both the 120 s gateway window and the 600 s SDK ceiling so a settled `(sender, nonce)`
+ *   can never expire from replay protection while its Concordium transaction remains valid.
+ */
+export const AEGIS_PAYMENT_WINDOW_SECONDS = 120;
+export const AEGIS_INTENT_MAX_LIFETIME_SECONDS = 120;
+export const AEGIS_INTENT_CLOCK_SKEW_SECONDS = 30;
+export const AEGIS_ZKP_CHALLENGE_TTL_MS = 120_000;
+export const AEGIS_REPLAY_CACHE_TTL_MS = 15 * 60_000;

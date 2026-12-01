@@ -6,6 +6,7 @@ import {
   Aegis402FirewallEngine,
   ConcordiumChainClient,
   ConcordiumRegistryClient,
+  REQUEST_INTENT_MAX_LIFETIME_SECONDS,
   buildRequestIntentMessage,
   buildRequestIntentMessageHex,
   executeBreakerScenario,
@@ -99,7 +100,13 @@ export function createAegisMcpServer(opts?: {
       ownerAccount: z.string().describe("Badge owner Concordium account (any alias)"),
       payerAccount: z.string().describe("Concordium account that signs the x402 transfer (any alias)"),
       intentSummary: z.string().min(1).max(2000),
-      lifetimeSeconds: z.number().int().min(1).max(300).optional().default(120),
+      lifetimeSeconds: z
+        .number()
+        .int()
+        .min(1)
+        .max(REQUEST_INTENT_MAX_LIFETIME_SECONDS)
+        .optional()
+        .default(REQUEST_INTENT_MAX_LIFETIME_SECONDS),
     },
     async (params) => {
       const fields = await engine.buildRequestIntentFields(params);

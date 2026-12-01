@@ -79,7 +79,7 @@ export function BreakerLabPanel({ results, runningId, onRunAttack, onRunAll }: P
 
       <div className="metrics-bar">
         <div className="metric-card">
-          <div className="metric-num">{executed.length} / 5</div>
+          <div className="metric-num">{executed.length} / 6</div>
           <div className="metric-label">Attacks Executed</div>
         </div>
         <div className="metric-card">

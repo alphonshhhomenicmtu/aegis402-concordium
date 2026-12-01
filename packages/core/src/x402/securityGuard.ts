@@ -7,10 +7,16 @@ import {
 } from "@concordium/web-sdk";
 import { MAX_EXPIRY_OFFSET_SECONDS } from "@x402/concordium";
 import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import { AEGIS_REPLAY_CACHE_TTL_MS } from "../constants.js";
+import {
+  isDiskPersistencePath,
+  readJsonIfExistsSync,
+  writeJsonAtomicSync,
+} from "../storage/atomicJsonStore.js";
 import type { AegisErrorCode } from "../types.js";
 
 const DEFAULT_REPLAY_CACHE_MAX_ENTRIES = 10_000;
-const DEFAULT_REPLAY_CACHE_TTL_MS = 15 * 60_000; // 15 min (> 600s max Concordium tx expiry)
+export const DEFAULT_REPLAY_CACHE_TTL_MS = AEGIS_REPLAY_CACHE_TTL_MS; // 900 s (> 600 s max Concordium tx expiry)
 const MAX_HEADER_BYTES = 65_536;
 const DAY_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
@@ -18,19 +24,31 @@ export interface ReplayCacheOptions {
   maxEntries?: number;
   ttlMs?: number;
   nowFn?: () => number;
+  /** Optional on-disk JSON file path for durable cross-restart replay protection (`:memory:` or omitted = in-memory). */
+  persistencePath?: string;
 }
 
 export interface ReplayAcquireResult {
   allowed: boolean;
   errorCode?: AegisErrorCode;
   reasonCode?: string;
+  httpStatus?: number;
   detail?: string;
   keys: string[];
 }
 
+interface PersistedReplaySnapshot {
+  schema: "aegis402-replay-cache/v1";
+  entries: Array<[string, number]>;
+}
+
 /**
- * Bounded O(1) LRU + TTL replay cache with synchronous in-flight locking
- * to prevent both sequential replay and concurrent settlement race attacks.
+ * Fail-closed TTL replay cache with synchronous in-flight locking and optional atomic disk
+ * persistence across process restarts.
+ *
+ * Security invariant: unexpired replay entries are NEVER evicted before their TTL expires.
+ * When the store reaches `maxEntries` active unexpired entries, new acquisitions fail closed
+ * (`REPLAY_CACHE_CAPACITY_EXCEEDED`, HTTP 503) rather than allowing a flood to evict an active nonce.
  */
 export class BoundedReplayCache {
   private readonly settled = new Map<string, number>(); // key -> expiresAtMs
@@ -38,11 +56,48 @@ export class BoundedReplayCache {
   private readonly maxEntries: number;
   private readonly ttlMs: number;
   private readonly nowFn: () => number;
+  private readonly persistencePath?: string;
 
   constructor(opts?: ReplayCacheOptions) {
     this.maxEntries = Math.max(1, opts?.maxEntries ?? DEFAULT_REPLAY_CACHE_MAX_ENTRIES);
     this.ttlMs = Math.max(1_000, opts?.ttlMs ?? DEFAULT_REPLAY_CACHE_TTL_MS);
     this.nowFn = opts?.nowFn ?? Date.now;
+    this.persistencePath = isDiskPersistencePath(opts?.persistencePath)
+      ? opts.persistencePath.trim()
+      : undefined;
+    this.loadFromDiskIfConfigured();
+  }
+
+  private loadFromDiskIfConfigured(): void {
+    if (!this.persistencePath) return;
+    const snap = readJsonIfExistsSync<PersistedReplaySnapshot>(this.persistencePath);
+    if (!snap) return;
+    if (snap.schema !== "aegis402-replay-cache/v1" || !Array.isArray(snap.entries)) {
+      throw new Error(`Invalid replay cache persistence schema at '${this.persistencePath}'.`);
+    }
+    const nowMs = this.nowFn();
+    for (const pair of snap.entries) {
+      if (
+        Array.isArray(pair) &&
+        pair.length === 2 &&
+        typeof pair[0] === "string" &&
+        typeof pair[1] === "number" &&
+        Number.isFinite(pair[1]) &&
+        pair[1] > nowMs
+      ) {
+        this.settled.set(pair[0], pair[1]);
+      }
+    }
+  }
+
+  private persistSync(nowMs: number): void {
+    if (!this.persistencePath) return;
+    this.pruneExpired(nowMs);
+    const snapshot: PersistedReplaySnapshot = {
+      schema: "aegis402-replay-cache/v1",
+      entries: Array.from(this.settled.entries()),
+    };
+    writeJsonAtomicSync(this.persistencePath, snapshot);
   }
 
   get size(): number {
@@ -53,44 +108,65 @@ export class BoundedReplayCache {
     return this.inFlight.size;
   }
 
-  private getUnexpired(key: string, nowMs: number): boolean {
-    const exp = this.settled.get(key);
-    if (exp === undefined) return false;
-    if (exp <= nowMs) {
-      this.settled.delete(key);
-      return false;
+  /**
+   * Prunes ONLY entries whose TTL has already elapsed (`exp <= nowMs`).
+   * Unexpired entries are never evicted.
+   */
+  pruneExpired(nowOverrideMs?: number): number {
+    const nowMs = nowOverrideMs ?? this.nowFn();
+    let pruned = 0;
+    for (const [key, exp] of this.settled) {
+      if (exp <= nowMs) {
+        this.settled.delete(key);
+        pruned += 1;
+      }
     }
-    // Refresh LRU order
-    this.settled.delete(key);
-    this.settled.set(key, exp);
-    return true;
+    return pruned;
   }
 
   /**
    * Atomically checks replay cache + in-flight set and acquires lock synchronously.
+   * Fails closed if capacity is saturated with unexpired entries (never evicts unexpired nonces).
    */
   tryAcquire(keys: string[], nowOverrideMs?: number): ReplayAcquireResult {
     const nowMs = nowOverrideMs ?? this.nowFn();
+    this.pruneExpired(nowMs);
     const uniqueKeys = Array.from(new Set(keys.filter(Boolean)));
+
     for (const k of uniqueKeys) {
       if (this.inFlight.has(k)) {
         return {
           allowed: false,
           errorCode: "ERR_REPLAY",
           reasonCode: "ERR_REPLAY",
+          httpStatus: 409,
           detail: `Concurrent settlement race blocked: payment nonce/payload '${k}' is already in flight.`,
           keys: uniqueKeys,
         };
       }
-      if (this.getUnexpired(k, nowMs)) {
+      const exp = this.settled.get(k);
+      if (exp !== undefined && exp > nowMs) {
         return {
           allowed: false,
           errorCode: "ERR_REPLAY",
           reasonCode: "ERR_REPLAY",
+          httpStatus: 409,
           detail: `Replay attack blocked: payment authorization '${k}' was already settled.`,
           keys: uniqueKeys,
         };
       }
+    }
+
+    // Fail-closed capacity guard: never evict unexpired replay entries under flood.
+    if (this.settled.size + this.inFlight.size + uniqueKeys.length > this.maxEntries) {
+      return {
+        allowed: false,
+        errorCode: "ERR_REPLAY",
+        reasonCode: "REPLAY_CACHE_CAPACITY_EXCEEDED",
+        httpStatus: 503,
+        detail: `Fail-closed replay protection store at capacity (${this.settled.size + this.inFlight.size}/${this.maxEntries} unexpired entries); refusing to evict active nonces before TTL.`,
+        keys: uniqueKeys,
+      };
     }
 
     for (const k of uniqueKeys) {
@@ -102,18 +178,12 @@ export class BoundedReplayCache {
   commit(keys: string[], nowOverrideMs?: number): void {
     const nowMs = nowOverrideMs ?? this.nowFn();
     const expiresAt = nowMs + this.ttlMs;
+    this.pruneExpired(nowMs);
     for (const k of keys) {
       this.inFlight.delete(k);
-      if (this.settled.has(k)) {
-        this.settled.delete(k);
-      }
       this.settled.set(k, expiresAt);
-      while (this.settled.size > this.maxEntries) {
-        const oldestKey = this.settled.keys().next().value;
-        if (oldestKey === undefined) break;
-        this.settled.delete(oldestKey);
-      }
     }
+    this.persistSync(nowMs);
   }
 
   abort(keys: string[]): void {

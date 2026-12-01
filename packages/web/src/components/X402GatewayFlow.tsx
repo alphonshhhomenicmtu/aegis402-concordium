@@ -39,15 +39,15 @@ interface Props {
 }
 
 const FACILITATOR_RULES = [
-  "1. Scheme & CAIP-2",
-  "2. V1 Sponsored Tx",
-  "3. FeePayer Match",
-  "4. Sender != PayTo",
-  "5. Atomic CCD Amount",
-  "6. Nonce & Expiry",
-  "7. Ed25519 Signature",
-  "8. Balance & Nonce",
-  "9. BFT Settlement",
+  "1. V1 Tx Format",
+  "2. Sender Identity",
+  "3. Sponsor Match",
+  "4. Recipient == payTo",
+  "5. Exact Amount",
+  "6. Asset / PLT Type",
+  "7. Expiry Window (<=120s)",
+  "8. Sender Signature",
+  "9. Payload Safety",
 ];
 
 export function X402GatewayFlow({

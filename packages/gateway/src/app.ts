@@ -480,6 +480,7 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
   app.get("/api/audit", (_req, res) => {
     res.json({
       records: engine.auditLedger.list(100),
+      chainIntegrity: engine.auditLedger.verifyChain(),
     });
   });
 

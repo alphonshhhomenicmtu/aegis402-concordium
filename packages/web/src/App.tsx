@@ -232,7 +232,11 @@ export function App() {
         <div className="pill-row">
           <span className="pill pill-live">CIS-8004 &lt;12802,0&gt;</span>
           <span className="pill pill-teal">CIS-8 &lt;12801,0&gt;</span>
-          <span className="pill">Zero Custodial Secrets</span>
+          <span className={`pill ${staticMode ? "pill-sim" : "pill-live"}`}>
+            {staticMode
+              ? "Static Preview (facilitator-verified-simulated)"
+              : "Connected to Local Gateway"}
+          </span>
         </div>
       </header>
 

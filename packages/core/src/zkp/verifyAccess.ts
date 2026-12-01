@@ -5,6 +5,12 @@ import {
   IdStatementBuilder,
   verifyIdstatement,
 } from "@concordium/web-sdk";
+import { AEGIS_ZKP_CHALLENGE_TTL_MS } from "../constants.js";
+import {
+  isDiskPersistencePath,
+  readJsonIfExistsSync,
+  writeJsonAtomicSync,
+} from "../storage/atomicJsonStore.js";
 import type {
   ZkpChallengeBinding,
   ZkpChallengePolicy,
@@ -12,10 +18,16 @@ import type {
   ZkpVerificationResult,
 } from "../types.js";
 
-const DEFAULT_CHALLENGE_TTL_MS = 10 * 60_000;
+export const DEFAULT_ZKP_CHALLENGE_TTL_MS = AEGIS_ZKP_CHALLENGE_TTL_MS;
+const DEFAULT_CHALLENGE_TTL_MS = DEFAULT_ZKP_CHALLENGE_TTL_MS;
 const DEFAULT_MAX_ACTIVE_CHALLENGES = 5_000;
 const DEFAULT_MAX_CONSUMED_CHALLENGES = 10_000;
 const CLOCK_SKEW_TOLERANCE_MS = 5_000;
+
+interface PersistedConsumedChallengesSnapshot {
+  schema: "aegis402-zkp-consumed/v1";
+  entries: Array<[string, number]>;
+}
 
 /**
  * Comprehensive OFAC/international sanctions ISO-3166-1 alpha-2 country denylist.
@@ -163,6 +175,8 @@ export interface ZkpVerifyAccessGateOptions {
   maxConsumedChallenges?: number;
   defaultBlockedJurisdictions?: readonly string[];
   defaultAllowedJurisdictions?: readonly string[];
+  /** Optional on-disk JSON file path for durable consumed-challenge replay protection across restarts. */
+  persistencePath?: string;
   /**
    * Trust anchor for `wallet-zkp` presentations: returns the Ed25519 verify keys (hex) that
    * are authorized to attest for `holderAccount` (for example its on-chain account credential
@@ -181,6 +195,7 @@ export class ZkpVerifyAccessGate {
   private readonly maxConsumedChallenges: number;
   private readonly defaultBlockedJurisdictions?: string[];
   private readonly defaultAllowedJurisdictions?: string[];
+  private readonly persistencePath?: string;
   private readonly resolveTrustedWalletSignerKeys?: (
     holderAccount: string,
   ) => readonly string[] | undefined;
@@ -203,26 +218,73 @@ export class ZkpVerifyAccessGate {
       this.defaultAllowedJurisdictions = normalizeJurisdictionList(
         nowFnOrOpts.defaultAllowedJurisdictions,
       );
+      this.persistencePath = isDiskPersistencePath(nowFnOrOpts.persistencePath)
+        ? nowFnOrOpts.persistencePath.trim()
+        : undefined;
       this.resolveTrustedWalletSignerKeys = nowFnOrOpts.resolveTrustedWalletSignerKeys;
     }
+    this.loadConsumedFromDiskIfConfigured();
+  }
+
+  private loadConsumedFromDiskIfConfigured(): void {
+    if (!this.persistencePath) return;
+    const snap = readJsonIfExistsSync<PersistedConsumedChallengesSnapshot>(this.persistencePath);
+    if (!snap) return;
+    if (snap.schema !== "aegis402-zkp-consumed/v1" || !Array.isArray(snap.entries)) {
+      throw new Error(`Invalid ZKP consumed-challenges persistence schema at '${this.persistencePath}'.`);
+    }
+    const nowMs = this.nowFn();
+    for (const pair of snap.entries) {
+      if (
+        Array.isArray(pair) &&
+        pair.length === 2 &&
+        typeof pair[0] === "string" &&
+        typeof pair[1] === "number" &&
+        Number.isFinite(pair[1]) &&
+        pair[1] > nowMs
+      ) {
+        this.consumedChallenges.set(pair[0], pair[1]);
+      }
+    }
+  }
+
+  private persistConsumedSync(nowMs: number): void {
+    if (!this.persistencePath) return;
+    this.pruneExpiredConsumed(nowMs);
+    writeJsonAtomicSync(this.persistencePath, {
+      schema: "aegis402-zkp-consumed/v1",
+      entries: Array.from(this.consumedChallenges.entries()),
+    } satisfies PersistedConsumedChallengesSnapshot);
   }
 
   getActiveChallengeCount(): number {
     return this.challenges.size;
   }
 
-  private pruneAndBoundStores(nowMs: number): void {
+  getConsumedChallengeCount(): number {
+    return this.consumedChallenges.size;
+  }
+
+  private pruneExpiredConsumed(nowMs: number): void {
     for (const [cid, expMs] of this.consumedChallenges) {
       if (expMs <= nowMs) {
         this.consumedChallenges.delete(cid);
       }
     }
-    while (this.consumedChallenges.size > this.maxConsumedChallenges) {
-      const oldest = this.consumedChallenges.keys().next().value;
-      if (oldest === undefined) break;
-      this.consumedChallenges.delete(oldest);
-    }
+  }
 
+  private pruneAndBoundStores(nowMs: number): void {
+    // Only prune EXPIRED consumed challenges; NEVER evict unexpired consumed challenges!
+    this.pruneExpiredConsumed(nowMs);
+
+    // Prune expired active challenges first, then cap unredeemed active challenges (evicting
+    // an unredeemed challenge fails closed with CHALLENGE_UNKNOWN).
+    for (const [cid, pol] of this.challenges) {
+      const exp = Date.parse(pol.expiresAtUtc);
+      if (Number.isFinite(exp) && exp <= nowMs) {
+        this.challenges.delete(cid);
+      }
+    }
     while (this.challenges.size >= this.maxActiveChallenges) {
       const oldest = this.challenges.keys().next().value;
       if (oldest === undefined) break;
@@ -404,6 +466,18 @@ export class ZkpVerifyAccessGate {
       };
     }
 
+    this.pruneExpiredConsumed(nowMs);
+    if (this.consumedChallenges.has(submission.challengeId)) {
+      return {
+        valid: false,
+        reasonCode: "CHALLENGE_REPLAYED",
+        errorCode: "ERR_REPLAY",
+        detail: `Challenge '${submission.challengeId}' has already been redeemed.`,
+        verifiedAtUtc,
+        statementValid: false,
+      };
+    }
+
     const policy = this.challenges.get(submission.challengeId);
     if (!policy) {
       return {
@@ -411,17 +485,6 @@ export class ZkpVerifyAccessGate {
         reasonCode: "CHALLENGE_UNKNOWN",
         errorCode: "ERR_INVALID_PROOF",
         detail: `Unknown ZKP challengeId '${submission.challengeId}'.`,
-        verifiedAtUtc,
-        statementValid: false,
-      };
-    }
-
-    if (this.consumedChallenges.has(submission.challengeId)) {
-      return {
-        valid: false,
-        reasonCode: "CHALLENGE_REPLAYED",
-        errorCode: "ERR_REPLAY",
-        detail: `Challenge '${submission.challengeId}' has already been redeemed.`,
         verifiedAtUtc,
         statementValid: false,
       };
@@ -833,8 +896,20 @@ export class ZkpVerifyAccessGate {
     }
 
     if (opts?.consumeChallenge ?? true) {
-      this.pruneAndBoundStores(nowMs);
+      this.pruneExpiredConsumed(nowMs);
+      if (this.consumedChallenges.size >= this.maxConsumedChallenges) {
+        return {
+          valid: false,
+          reasonCode: "ERR_REPLAY",
+          errorCode: "ERR_REPLAY",
+          detail: `Fail-closed ZKP consumed-challenge store at capacity (${this.consumedChallenges.size}/${this.maxConsumedChallenges} unexpired entries); refusing to evict unexpired challenges before TTL.`,
+          verifiedAtUtc,
+          statementValid,
+        };
+      }
+      this.challenges.delete(submission.challengeId);
       this.consumedChallenges.set(submission.challengeId, expiresMs);
+      this.persistConsumedSync(nowMs);
     }
 
     const simulated = submission.mode === "deterministic-verifier-fixture";

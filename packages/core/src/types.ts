@@ -170,6 +170,10 @@ export interface X402SponsoredPaymentReceipt {
 }
 
 export interface Article12AuditRecord {
+  /** Monotonic 1-based sequence number within an append-only hash-chained ledger (0 when unchained). */
+  seq: number;
+  /** SHA-256 hex digest of the preceding record, or 64 zero hex chars (genesis) for seq === 1. */
+  prevHash: string;
   recordId: string;
   schema: "aegis402-eu-ai-act-art12/v1";
   regulatoryBasis: string;
@@ -208,6 +212,24 @@ export interface Article12AuditRecord {
   };
   x402Settlement: X402SponsoredPaymentReceipt | null;
   recordSha256Hex: string;
+}
+
+export interface Article12ChainVerificationResult {
+  valid: boolean;
+  checkedCount: number;
+  genesisHash: string;
+  headHash: string;
+  firstSeq: number | null;
+  lastSeq: number | null;
+  brokenAtIndex?: number;
+  brokenAtSeq?: number;
+  reason?: string;
+}
+
+export interface Article12FieldMappingEntry {
+  articleClause: string;
+  requirement: string;
+  recordFields: readonly string[];
 }
 
 export interface Article12RequestIntentEvidence {

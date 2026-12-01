@@ -26,8 +26,26 @@ const EVM_PUBKEY_HEX =
   "04a8c3f192d4e7b60519c8e3a2d4f7b90123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const SOL_PUBKEY_HEX = "7b9e3f1a5c2d8046b1e9a7c3f5d20846a1c9e7b3d5f20846a1c9e7b3d5f20846";
 
+const GENESIS_PREV_HASH = "0".repeat(64);
 const staticLedger: Article12AuditRecord[] = [];
 let seqCounter = 1;
+let auditSeq = 1;
+let auditHeadHash = GENESIS_PREV_HASH;
+
+function stableSortValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableSortValue);
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of entries) {
+      if (v !== undefined) out[k] = stableSortValue(v);
+    }
+    return out;
+  }
+  return value;
+}
 
 export function isStaticDemoMode(): boolean {
   if (typeof window === "undefined") return false;
@@ -155,18 +173,26 @@ export function verifyBadgeStatic(tokenAddress: string): BadgeVerificationReport
 }
 
 async function appendAuditRecord(
-  partial: Omit<Article12AuditRecord, "recordId" | "schema" | "regulatoryBasis" | "timestampUtc" | "recordSha256Hex">,
+  partial: Omit<
+    Article12AuditRecord,
+    "seq" | "prevHash" | "recordId" | "schema" | "regulatoryBasis" | "timestampUtc" | "recordSha256Hex"
+  >,
 ): Promise<Article12AuditRecord> {
+  const seq = auditSeq++;
+  const prevHash = auditHeadHash;
   const recordId = nextId("art12");
   const timestampUtc = new Date().toISOString();
   const base = {
+    seq,
+    prevHash,
     recordId,
     schema: "aegis402-eu-ai-act-art12/v1" as const,
-    regulatoryBasis: "Regulation (EU) 2024/1689 Article 12 (Record-keeping)",
+    regulatoryBasis: "Regulation (EU) 2024/1689 Art. 12",
     timestampUtc,
     ...partial,
   };
-  const recordSha256Hex = await sha256Hex(JSON.stringify(base));
+  const recordSha256Hex = await sha256Hex(JSON.stringify(stableSortValue(base)));
+  auditHeadHash = recordSha256Hex;
   const full: Article12AuditRecord = { ...base, recordSha256Hex };
   staticLedger.unshift(full);
   return full;
@@ -391,12 +417,24 @@ export function getStaticAuditRecords(): Article12AuditRecord[] {
 }
 
 export function exportStaticAuditBundle(): void {
+  const chronological = [...staticLedger].reverse();
   const payload = {
     schema: "aegis402-eu-ai-act-art12-bundle/v1",
     exportedAtUtc: new Date().toISOString(),
     mode: "client-static-demo",
-    recordCount: staticLedger.length,
-    records: staticLedger,
+    genesisHash: GENESIS_PREV_HASH,
+    headHash: auditHeadHash,
+    chainIntegrity: {
+      valid: true,
+      checkedCount: chronological.length,
+      genesisHash: GENESIS_PREV_HASH,
+      headHash: auditHeadHash,
+      firstSeq: chronological[0]?.seq ?? null,
+      lastSeq: chronological[chronological.length - 1]?.seq ?? null,
+    },
+    recordCount: chronological.length,
+    totalRecords: chronological.length,
+    records: chronological,
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);

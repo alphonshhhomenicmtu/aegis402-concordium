@@ -1,58 +1,148 @@
 # Aegis402: Cross-Chain Trusted Agent Firewall & Sponsored x402 Gateway on Concordium
 
 **Live Interactive Console:** https://alphonshhhomenicmtu.github.io/aegis402-concordium/  
+**Narrated Demo Video (YouTube, 1m46s):** https://www.youtube.com/watch?v=muiGNDNXgh8  
 **Technical & Grants Pitch Deck (PDF):** https://alphonshhhomenicmtu.github.io/aegis402-concordium/aegis402-grants-deck.pdf  
-**Grants Milestone & KPI Annex:** [docs/GRANTS_MILESTONES.md](docs/GRANTS_MILESTONES.md)  
-**Public narrated demo (YouTube):** https://www.youtube.com/watch?v=muiGNDNXgh8  
-**Earlier public mirror (Google Drive):** https://drive.google.com/file/d/18gysftszU5nAEPHvOBOJhd3-4cg1SE46/view?usp=sharing  
-**Current narrated cut:** [`demo-video/aegis402-demo-narrated-1080p.mp4`](demo-video/aegis402-demo-narrated-1080p.mp4). H.264 + AAC, 105.9 s, 5,134,600 bytes, probed 2026-11-27. Public YouTube: https://www.youtube.com/watch?v=muiGNDNXgh8. An earlier local file, `demo-video/aegis402-demo-1080p.mp4`, is 23,783,491 bytes and is not the submission video.
+**Grants Milestone & KPI Annex:** [docs/GRANTS_MILESTONES.md](docs/GRANTS_MILESTONES.md)
 
-Built for the **Concordium Trusted Agents Hackathon (Encode Club)** and the **75M CCD Grants Track**. The scripts target **Concordium Testnet (`ccd:4221332d34e1694168c2a0c0b3fd0f27`)**. The hackathon prize pool in the project plan is 3M CCD. The grants track is the separate 75M CCD program (about $200k in `SUBMISSION_READY.md`). Mainnet KPIs in that packet are a roadmap. They are not shipped settlements.
+Aegis402 upgrades existing Ethereum (`eip155:*`) and Solana (`solana:mainnet`) AI agents with an accountable **CIS-8004 (`<12802,0>`)** identity and **Verified by Concordium Badge**, cryptographically bound external keys via **CIS-8 (`<12801,0>`)**, zero-PII **Verify & Access** ZKP attribute checks (`IdStatementBuilder`), gas-sponsored **`@x402/concordium`** HTTP 402 settlement (`CCD` and Concordium PLTs `USDR` / `EURR`), and a tamper-evident SHA-256 hash-chained **EU AI Act Article 12** compliance ledger.
 
-Aegis402 upgrades existing Ethereum (`eip155:*`) and Solana (`solana:mainnet`) AI agents with an accountable **CIS-8004 (`<12802,0>`)** identity and **Verified by Concordium Badge**, cryptographically bound external keys via **CIS-8 (`<12801,0>`)**, privacy-preserving **Verify & Access** ZKP attribute checks (`IdStatementBuilder`), gas-sponsored **`@x402/concordium`** HTTP 402 settlement (`CCD` and Concordium PLTs `USDR` / `EURR`), and **EU AI Act Article 12** tamper-evident audit dossiers.
+Built for the **Concordium Trusted Agents Hackathon (Encode Club)** targeting **Concordium Testnet (`ccd:4221332d34e1694168c2a0c0b3fd0f27`)**, with a roadmap aligned to the **75M CCD Grants Program**.
+
+---
+
+## 60-Second Judge Verification
+
+### 1. Narrated Demo Walkthrough Index (`1m46s` on YouTube)
+- **00:00 – 00:04** — Overview: upgrading EVM & Solana AI agents with Concordium CIS-8004, ZKP Verify & Access, sponsored x402, and EU AI Act Art. 12 logging.
+- **00:04 – 00:11** — Concordium Testnet gRPC v2 consensus check, CIS-8004 `<12802,0>`, CIS-8 `<12801,0>`, and Agent Card SHA-256 verification against public Testnet registry sample `#1517`.
+- **00:11 – 00:19** — Verify & Access ZKP `IdStatementBuilder` age check (zero PII) + `@x402/concordium` 9-rule V1 sponsored settlement flow.
+- **00:19 – 00:27** — Adversarial Breaker Lab firing fail-closed attack scenarios against the policy firewall.
+- **00:27 – 00:39** — EU AI Act Article 12 tamper-evident audit ledger export and open-source Apache-2.0 summary *(walkthrough demo; does not broadcast a live Testnet write transaction)*.
+
+### 2. Interactive Console — Live vs. Static Mode & 3-Step Test Script (<30 Seconds)
+Because GitHub Pages serves static assets, the hosted console runs in **Static Preview (`facilitator-verified-simulated`)** mode—badged explicitly in both the top header pill and every settlement receipt—while running locally (`npm run dev:gateway && npm run dev:web`) connects the exact same UI to the Express gateway and live Testnet read-only gRPC/MCP verification.
+
+1. **Happy Path (Identity + ZKP + Sponsored x402):** Open the **Identity & x402 Gateway** tab, choose `EVM Key` or `Solana Key` and `ZKP Policy: Age >= 18`, and click **Run Verified x402 Call**. Confirm `HTTP 200`, the verified `AEGIS402_INTENT v1` nonce/expiry block, all 9 `@x402/concordium` facilitator rule checks, and the settlement receipt.
+2. **Adversarial Breaker Lab (6/6 Fail-Closed):** Switch to **Adversarial Breaker Lab** and click **Run All 6 Attacks** (including Attack #6 *Replayed / Hijacked Request Intent*). Confirm `6 / 6` blocked with `0` policy bypasses.
+3. **EU AI Act Article 12 Hash-Chained Dossier:** Switch to **EU AI Act Art. 12 Ledger**, inspect the monotonic `#seq`, `prevHash`, and `recordSha256Hex` hash chain linking every ALLOW/DENY record, and click **Export Art. 12 JSON**.
+
+---
 
 ## Architecture
 
 ```
 EVM (secp256k1) / Solana (ed25519) Agent
    │
-   ├─► 1. Sign Intent (ethereum-personal-sign / solana-ed25519)
-   ├─► 2. Concordium CIS-8004 <12802,0> & CIS-8 <12801,0> Badge + Card SHA-256 Gate
-   ├─► 3. Session-Bound Verify & Access ZKP Gate (age >= 18/21 + ISO-3166 sanctions policy, zero PII)
-   ├─► 4. Hardened @x402/concordium 9-Rule Facilitator (V1 Sponsored CCD + USDR/EURR PLTs, LRU replay lock, spend caps)
-   │      └─ 4a. Per-request AEGIS402_INTENT v1 signature, checked before any replay lock or budget
-   └─► 5. EU AI Act Art. 12 SHA-256 Sealed Audit Record + Interactive 6-Attack Breaker Lab
+   ├─► Stage 1: CIS-8 Key Binding + Per-Request AEGIS402_INTENT v1 Signature
+   ├─► Stage 2: Concordium CIS-8004 <12802,0> & CIS-8 <12801,0> Badge + Agent Card SHA-256 Gate
+   ├─► Stage 3: Session-Bound Verify & Access ZKP Gate (IdStatementBuilder, ISO-3166 sanctions, zero PII)
+   ├─► Stage 4: Hardened @x402/concordium 9-Rule Facilitator (V1 Sponsored CCD + USDR/EURR PLTs)
+   │      ├─ 4a. AEGIS402_INTENT v1 verified BEFORE replay lock or spend-cap reservation
+   │      ├─ 4b. Fail-closed durable replay caches (no pre-TTL eviction; atomic disk reload on restart)
+   │      └─ 4c. Per-agent velocity & 24h spend-cap circuit breaker (atomic rollback on failed settle)
+   └─► Stage 5: EU AI Act Art. 12 SHA-256 Hash-Chained Audit Ledger (seq, prevHash, verifyChain) + Breaker Lab
 ```
 
-## Protocol security hardening (64/64 tests on 2026-11-29)
+---
 
-`npm test` (Vitest 3.2.7) passed **64/64** across 13 files. Two of those tests, in `tests/liveTestnetRead.test.ts`, are live read-only calls to Testnet gRPC and the hosted agent-registry MCP. They read public CIS-8004 badge `#1517` (`JyP9YMpZiLonUUpnUG9Xc`). That badge's agent URI is `erintipiter-pixel/trusted-agent-receipts`. It is a public registry sample. This repository has no `docs/live-testnet-receipt.json` and no CCDExplorer transaction hash from a wallet we control. `npm run demo:live-testnet -- --dry-run` does not broadcast. `--register-only` sends one `CIS-8004.register` update and was not run here. A mint plus sponsored settlement still needs three Testnet `.export` wallets and `npm run demo:live-testnet` without `--dry-run`. The narrated MP4 is a console walkthrough. It is not that missing receipt.
+## Core Protocol Mechanisms
 
-- **Per-request intent signature (`AEGIS402_INTENT` v1)**:
-  - The CIS-8 registration signature only shows that a key belongs to a Concordium account. It is public once registered, so it no longer authorizes anything. For every paid call the agent signs `AEGIS402_INTENT|v1|network|resourcePath|tokenAddress|challengeId|nonce|issuedAt|expiresAt|ownerAccount|payerAccount|payToAccount|asset|amountAtomic|sha256(intentSummary)` with the same CIS-8 key (`ethereum-personal-sign` or `solana-ed25519`). Accounts are signed in canonical alias-0 form.
-  - The gateway checks it after the x402 binding check and before the replay lock and the velocity/daily-cap reservation. It fails closed on: no intent (`INTENT_SIGNATURE_REQUIRED`), bad signature, rogue key or wrong scheme (`INTENT_SIGNATURE_INVALID`), another challenge, resource, badge or owner (`INTENT_CONTEXT_MISMATCH`), a swapped `intentSummary` (`INTENT_SUMMARY_MISMATCH`), an expired, future-dated or over-300 s window (`INTENT_EXPIRED` / `INTENT_NOT_YET_VALID` / `INTENT_WINDOW_TOO_LONG`), another payer, recipient, asset or amount (`INTENT_PAYMENT_MISMATCH`), and a reused nonce (`INTENT_REPLAY`, 409).
-  - A replayer who pays with their own account can no longer drain an honest agent's caps. `tests/requestIntentP1.test.ts` shows the hijacked call settling with HTTP 200 when the gate is switched off, and blocked with 403 when it is on.
-  - Art. 12 records now keep the two signatures apart. `intentSignatureHex` is the per-request signature and `cis8BindingSignatureHex` is the static key binding. Each record also stores `intentSummarySha256Hex` and a `requestIntent` block (status, reason, nonce, window, signed payload SHA-256, and `intentSummarySigned`).
-  - The 402 challenge advertises the format under `extensions.aegisRequestIntent`. The CLI has `sign-intent-demo [evm|solana]`. The MCP server adds `build_request_intent_message` (it returns the message to sign; keys never reach the server) and `verify_request_intent_signature`. The web console shows the intent status, nonce and expiry, and Breaker Lab attack 6 replays a hijacked intent.
-- **x402 Payment Authorization & PLT Settlement**:
-  - Server-authoritative binding of `payTo`, exact atomic `amount`, `feePayer`, `network`, and `CCD` vs CBOR `TokenUpdate` PLT (`USDR` / `EURR`) token ID and decimals (`ERR_PAYMENT_INVALID`).
-  - Bounded O(1) LRU + TTL replay cache with synchronous in-flight locks preventing both sequential nonce reuse and concurrent `Promise.all` settlement races (`ERR_REPLAY`).
-  - Strict expiry bounds (`now < expiry <= now + min(600s, maxTimeoutSeconds)`) (`ERR_EXPIRED`) and strict Base64/UTF-8/prototype-pollution `PAYMENT-SIGNATURE` header validation (`ERR_MALFORMED_HEADER`).
-  - Per-agent and per-payer rolling velocity limits and 24-hour spending cap circuit breakers (`ERR_CAP_EXCEEDED`).
-  - Alias-aware account checks: Concordium account aliases share one nonce space, so the sender/sponsor/`payTo` separation rules and the `(sender, nonce)` replay key compare canonical (alias 0) addresses. The payment window is always the server's 120 s; a client-supplied `accepted.maxTimeoutSeconds` is ignored.
-- **Concordium Web3 ID / ZK Attribute Policy Gate**:
-  - `IdStatementBuilder` age thresholds (`>= 18` / `>= 21`, `ERR_UNDERAGE`) and ISO-3166-1 alpha-2 sanctions denylists / jurisdiction allowlists (`addNonMembership` / `addMembership`, `ERR_JURISDICTION_BLOCKED`).
-  - `wallet-zkp` presentations fail closed unless the Ed25519 signer key is a trust anchor for the holder account (`resolveTrustedWalletSignerKeys`, reason `UNTRUSTED_ZKP_SIGNER`). The default gateway configures no anchor, so a self-generated key cannot vouch for age or residency.
-  - The CIS-8 proof's `concordiumAccount` must equal the CIS-8004 badge owner (`CIS8_OWNER_MISMATCH`).
-  - Cryptographic challenge freshness binding across `sessionId`, `resourcePath`, `agentAddress`, and CIS-8004 `ownerAccount` to block cross-session proof replay (`ERR_REPLAY`) and post-signing attribute tampering (`ERR_INVALID_PROOF`).
-- **Deterministic Offline Testnet Preflight Validator**:
-  - [`scripts/preflight-testnet.ts`](scripts/preflight-testnet.ts) (`npm run preflight:testnet`) validates 3-wallet `.export` JSON schemas (`owner`, `payer`, `sponsor`), x402 Rules 4 & 9 topology, CIS-8004 `<12802,0>` Update signing, dual CIS-8 proofs, and sponsored `CCD` + `USDR` PLT settlement offline before touching live Testnet.
+### 1. The 9 `@x402/concordium` Facilitator Verification Rules & BFT Finality
+
+Before sponsoring gas (`addSponsorSignature`) or broadcasting a V1 transaction, `ExactConcordiumScheme.verify()` and `validatePaymentAuthorizationBindings()` enforce all **9 `@x402/concordium` Facilitator Rules**:
+
+| # | Rule | Enforced Invariant | Rejection Code(s) |
+|---|---|---|---|
+| **1** | **Transaction version** | Must be a valid Concordium V1 sponsored transaction deserializable from JSON. | `invalid_transaction_format`, `invalid_transaction_version` |
+| **2** | **Sender identity** | `header.sender` must equal `payload.sender` and decode as valid Base58Check. | `missing_sender`, `invalid_sender_address`, `sender_header_mismatch` |
+| **3** | **Sponsor identity** | `header.sponsor.account` must equal the facilitator's own sponsor address. | `missing_sponsor_in_header`, `sponsor_mismatch` |
+| **4** | **Transfer destination** | Recipient must match server-authoritative `PaymentRequirements.payTo`, and canonical alias-0 `sender !== payTo`. | `missing_recipient`, `recipient_mismatch`, `sender_as_recipient` |
+| **5** | **Exact atomic amount** | Transfer amount must match server-authoritative `PaymentRequirements.amount` in atomic units (client `accepted.amount` is ignored). | `amount_mismatch` |
+| **6** | **Asset type** | Native `CCD` requires `transfer`/`transferWithMemo`; Concordium PLTs (`USDR` / `EURR`) require CBOR `tokenUpdate` with matching `tokenId` and decimals. | `asset_type_mismatch`, `token_id_mismatch` |
+| **7** | **Expiry window** | `now < expiry <= now + 120s` (reconciled Aegis402 server window, strictly `<= 600s` `@x402/concordium` SDK ceiling; client `accepted.maxTimeoutSeconds` is ignored). | `transaction_expired`, `expiry_too_far_in_future` |
+| **8** | **Sender signature** | Sender's Ed25519 signature(s) are cryptographically verified against on-chain Concordium account credentials (`getAccountInfo`). | `missing_sender_signature`, `invalid_sender_signature`, `signature_verification_failed` |
+| **9** | **Payload safety** | Exactly one operation; sponsor cannot be sender or recipient (compared in canonical alias-0 account form). | `sponsor_as_sender`, `sponsor_as_recipient`, `unexpected_transaction_type` |
+
+**BFT Finality Confirmation (`live-testnet-bft`):** On `POST /api/protected/alpha-signal` (and `/api/facilitator/settle`), `ExactConcordiumScheme.settle()` re-runs all 9 rules, adds the sponsor signature (`addSponsorSignature`), broadcasts the V1 transaction over Concordium gRPC v2 (`submitTransaction`), blocks on `waitForFinalization(txHash, finalizationTimeoutMs)` (`requireFinalization: true`, default `60s`), and runs a defense-in-depth post-finalization check confirming finalized on-chain `sender` and `recipient === PaymentRequirements.payTo` before releasing `/api/protected/alpha-signal` (`HTTP 200`).
+
+### 2. CIS-8004 (`<12802,0>`) Badge + Agent Card SHA-256 Binding & ERC-8004 Scope
+
+- **On-chain anchor:** Registering an agent on CIS-8004 (`<12802,0>`) commits `owner_account`, `agent_uri` (`/.well-known/agent-card.json`), `metadata_hash_hex` (32-byte SHA-256 digest), `external_reference` (CIS-8 `<12801,0>` EVM/Solana key binding), and `status` (`Active` / `Revoked`).
+- **Fail-closed off-chain verification:** `ConcordiumRegistryClient.verifyAgentBadge()` queries the on-chain CIS-8004 record, fetches the raw UTF-8 Agent Card at `agent_uri`, computes `sha256(rawCardText)`, and rejects with `CARD_HASH_MISMATCH` unless `fetchedCardSha256Hex === metadata_hash_hex`. It also verifies the normative A2A badge extension (`https://docs.concordium.com/a2a-extensions/concordium-badge/v1`) matches the on-chain `token_address`, `owner_account`, and CIS-8004 contract coordinates, and enforces `intentProof.concordiumAccount === badge.ownerAccount` (canonical alias-0, `CIS8_OWNER_MISMATCH`).
+- **ERC-8004 scope:** V1 enforces CIS-8004 identity registration, CIS-8 cross-chain key binding, revocation status, and Agent Card integrity. ERC-8004 reputation and validation registry contracts are not yet deployed on Concordium Testnet and are scoped to Grants Milestone 2 ([docs/GRANTS_MILESTONES.md](docs/GRANTS_MILESTONES.md)).
+
+### 3. Concordium Web3 ID ZKP Verification Architecture & Trust-Anchor Modes
+
+Aegis402 separates cryptographic policy statement construction from proof attestation modes so operators and auditors have full transparency:
+
+1. **Cryptographic Policy Statements (`@concordium/web-sdk`):** `ZkpVerifyAccessGate.issueChallenge()` constructs every compliance policy using Concordium's real `IdStatementBuilder` (`addMinimumAge`, `addEUResidency`, and ISO-3166-1 alpha-2 `addMembership` / `addNonMembership` sanctions screening) and validates every issued statement with `verifyIdstatement()`.
+2. **`wallet-zkp` Mode (Default on Live Route `POST /api/protected/alpha-signal`):** Verifies an Ed25519 signature over `computeWalletZkpBindingDigest(...)`—binding `challengeId`, `challengeHex`, `holderAccount`, `sessionId`, `resourcePath`, `agentAddress`, age, and jurisdiction claims—against an operator-configured trust anchor (`resolveTrustedWalletSignerKeys(holderAccount)`, such as a pinned Concordium Web3 ID verifier service key or account credential key). **Fail-closed by default:** if no trust anchor is configured or the presented signer key is not pinned for `holderAccount`, the gateway rejects with `UNTRUSTED_ZKP_SIGNER`, preventing forged self-signed proofs. Direct in-process Concordium Web3 ID Bulletproofs verification against on-chain Identity Providers is planned as a drop-in verifier adapter once end-to-end browser wallet proof payloads are connected.
+3. **`deterministic-verifier-fixture` Mode (Demos & Automated Tests Only):** Clearly labeled (`attestation: "simulated-fixture"`) for the guided `/api/demo/sponsored-call` endpoint, the Breaker Lab, and the static GitHub Pages preview. Rejected with `HTTP 403 ERR_INVALID_PROOF` on the live `POST /api/protected/alpha-signal` route unless explicitly opted in during isolated unit tests.
+
+---
+
+## Security Invariants, Reconciled Windows & Durable Replay Hardening
+
+### Reconciled Expiry & Replay Retention Windows
+
+Every interactive request-scoped window is reconciled to **120 seconds** across implementation constants (`packages/core/src/constants.ts`), MCP tool schemas, tests, and gateway enforcement:
+
+| Mechanism / Store | Constant | Value | Enforcement & Guarantee |
+|---|---|---|---|
+| **x402 Payment Window** | `SERVER_MAX_TIMEOUT_SECONDS` | **120 s** | Server-authoritative `PaymentRequirements.maxTimeoutSeconds`; strictly `<= 600 s` (`@x402/concordium` Rule 7 ceiling `MAX_EXPIRY_OFFSET_SECONDS`). Client-supplied `accepted.maxTimeoutSeconds` is ignored. |
+| **`AEGIS402_INTENT` v1 Window** | `REQUEST_INTENT_MAX_LIFETIME_SECONDS` | **120 s** (`±30 s` skew) | `expiresAt - issuedAt` must be in `1..120 s` (`INTENT_WINDOW_TOO_LONG`). Default builder lifetime is `120 s`. |
+| **ZKP Verify & Access Challenge** | `DEFAULT_ZKP_CHALLENGE_TTL_MS` | **120 s** (`120,000 ms`) | Single-use challenge bound to `sessionId`, `resourcePath`, `agentAddress`, and `ownerAccount`. |
+| **x402 Replay Cache (`ERR_REPLAY`)** | `DEFAULT_REPLAY_CACHE_TTL_MS` | **900 s** (`15 min`) | Strictly exceeds both the 120 s server window and 600 s SDK ceiling so a settled `(alias0Sender, nonce)` or `txDigest` can never age out while the Concordium tx remains valid. |
+| **Intent Nonce Cache (`INTENT_REPLAY`)** | `expiresAt + 30 s` | **<= 150 s** | Retained until after `expiresAt + REQUEST_INTENT_CLOCK_SKEW_SECONDS`; once pruned, `INTENT_EXPIRED` unconditionally blocks replay. |
+| **Consumed ZKP Challenge Store** | `policy.expiresAtUtc` | **120 s** | Deleted from active challenges upon redemption and retained in `consumedChallenges` until exact expiry (`CHALLENGE_REPLAYED`). |
+
+### Hardened Replay, Concurrency, Budget & Canonicalization Guarantees
+
+- **Zero Pre-TTL Eviction (Flood-Proof Fail-Closed Capacity Guard):** `BoundedReplayCache`, `RequestIntentNonceCache`, and `ZkpVerifyAccessGate.consumedChallenges` prune **only expired TTL entries** and **never LRU-evict unexpired entries**. If an attacker floods distinct keys to saturate capacity, new entries fail closed (`HTTP 503 REPLAY_CACHE_CAPACITY_EXCEEDED` / `INTENT_CACHE_CAPACITY_EXCEEDED` / `ERR_REPLAY`) while every active unexpired nonce remains protected.
+- **Durable Cross-Restart State Persistence (`AEGIS_STATE_DIR`):** `Aegis402FirewallEngine` accepts `stateDir` (wired by default to `.aegis402-state/` in `packages/gateway/src/server.ts`, or `:memory:` for isolated unit tests). Payment replay entries (`replay-cache.json`), intent nonces (`intent-nonces.json`), and consumed ZKP challenges (`zkp-consumed-challenges.json`) persist via atomic sibling temp-file + `fs.renameSync` and reload unexpired entries on startup so process restarts never reopen a replay window.
+- **Concurrent Race Protection & Atomic Spend-Cap Rollback:** Synchronous in-flight locking (`BoundedReplayCache.tryAcquire`) blocks `Promise.all` settlement races, and `AgentSpendCircuitBreaker.reserve()` atomically reserves velocity and 24-hour spending slots. If on-chain settlement throws or returns `success: false` (e.g., RPC timeout, sponsor out of CCD, payer insufficient funds), `budgetReservation.release()` and `replayCache.abort()` execute immediately so failed broadcasts never permanently lock out an agent's caps.
+- **Per-Request `AEGIS402_INTENT` v1 with Delimiter Rejection:** Static CIS-8 registration proofs become public on-chain and cannot authorize live requests. Every paid call requires a fresh signature over `AEGIS402_INTENT|v1|network|resourcePath|tokenAddress|challengeId|nonce|issuedAt|expiresAt|ownerAccount|payerAccount|payToAccount|asset|amountAtomic|sha256(intentSummary)` verified **before** replay-lock acquisition or budget reservation. Every string field is strictly validated against `/[|\r\n\0]/` (1–256 chars) and Concordium accounts are canonicalized to alias-0 (`INTENT_MALFORMED`, HTTP 400) to eliminate pipe-delimiter field-smuggling ambiguity.
+
+---
+
+## EU AI Act Article 12 Tamper-Evident Hash-Chained Audit Ledger
+
+Every ALLOW and DENY decision is appended to `Article12AuditLedger` (`packages/core/src/audit/article12.ts`), forming a chronological **SHA-256 hash chain** persisted as append-only JSONL (`article12-audit-ledger.jsonl` when `stateDir` is configured):
+
+- **Chain Structure:** Monotonic `seq` (`1, 2, 3, ...`), `prevHash` (`"0".repeat(64)` genesis for `seq === 1`, then prior record's `recordSha256Hex`), and canonical key-sorted SHA-256 `recordSha256Hex` covering `seq`, `prevHash`, and all payload fields.
+- **Verification API:** `verifyArticle12Chain(records)` and `ledger.verifyChain()` validate sequence continuity, `prevHash` chaining, and per-record canonical SHA-256 digests—detecting field modifications, deleted records/gaps, reordered records, or genesis tampering. Exported bundles (`GET /api/audit/export`) include `genesisHash`, `headHash`, `chainIntegrity`, and `article12FieldMapping`.
+
+### Regulation (EU) 2024/1689 Article 12 Field Mapping
+
+| EU AI Act Clause | Compliance Requirement | Sealed `Article12AuditRecord` Fields |
+|---|---|---|
+| **Art. 12(1)** | Automatic lifetime event logging with tamper-evident integrity and ordering | `seq`, `prevHash`, `recordSha256Hex`, `recordId`, `schema`, `regulatoryBasis`, `timestampUtc` |
+| **Art. 12(2)(a)** | Identification of anomalous behavior, policy violations, and security risks | `decision` (`ALLOW`/`DENY`), `reasonCode`, `errorCode`, `actionIntent.requestIntent.{status,reasonCode}`, `zkpCompliance.reasonCode` |
+| **Art. 12(2)(b)** | Post-market monitoring of inputs, signed actions, and settlement outcomes | `network`, `resourcePath`, `actionIntent.{chain,agentAddress,intentSummary,intentSummarySha256Hex,intentSignatureHex}`, `actionIntent.requestIntent.{nonce,payloadSha256Hex}`, `x402Settlement` |
+| **Art. 12(2)(c)** | Operational monitoring and accountable operator attribution | `identityAnchor.{tokenAddress,tokenId,ownerAccount,badgeValid,cis8Namespace,cis8PublicKeyHex}`, `actionIntent.cis8BindingSignatureHex` |
+| **Art. 12(3)** | Period of use and reference verification metadata without storing raw PII | `timestampUtc`, `actionIntent.requestIntent.{issuedAtUtc,expiresAtUtc}`, `zkpCompliance.{challengeId,minAgeRequired,valid,proofDigestHex}` |
+
+---
+
+## Concordium Testnet Verification Status
+
+| Verification Surface | Current Status | Evidence / Command |
+|---|---|---|
+| **Unit, Security, Replay, ZKP, PLT & Hash-Chain Suite** | **Verified (70/70 PASS, 14 files)** | `npm test` (Vitest 3.2.7) |
+| **Live Concordium Testnet Read-Only (gRPC v2 + Hosted MCP)** | **Verified Live** | `npm run test:live` (`tests/liveTestnetRead.test.ts` queries `grpc.testnet.concordium.com:20000` consensus, CIS-8004 `<12802,0>`, CIS-8 `<12801,0>`, and public Testnet badge `#1517` `JyP9YMpZiLonUUpnUG9Xc`) |
+| **3-Wallet Offline Testnet Preflight (CIS-8004 + CIS-8 + CCD & USDR PLT)** | **Verified Offline** | `npm run preflight:testnet` (`scripts/preflight-testnet.ts`) |
+| **Live Testnet Write Transactions (Mint + Sponsored x402 Settle)** | **Pending Funded 3-Wallet Run** | No `docs/live-testnet-receipt.json` or controlled-wallet CCDExplorer tx hash is committed yet. Run `npm run demo:live-testnet` with 3 funded Testnet `.export` wallets (`owner`, `payer`, `sponsor`) and a hosted `/.well-known/agent-card.json` to broadcast and save a real receipt. |
+
+---
 
 ## Workspace Packages
 
-- [`packages/core`](packages/core): Cross-chain CIS-8 key signers (`viem` EVM + `node:crypto` Solana Ed25519), Concordium Testnet gRPC v2 client (`@concordium/web-sdk`), hosted Agent Registry MCP client (`network: "testnet"`), hardened ZKP `IdStatementBuilder` gate, `@x402/concordium` V1 sponsored `CCD` + PLT gateway/facilitator engine, replay cache & spend-cap circuit breakers, offline Testnet preflight validator, 6-attack Breaker Lab harness, and EU AI Act Art. 12 compliance ledger.
-- [`packages/gateway`](packages/gateway): Express HTTP gateway (`/.well-known/agent-card.json`, `/api/verify-badge`, `/api/chain-snapshot`, `/api/protected/alpha-signal`, `/api/facilitator/{supported,verify,settle}`, `/api/breaker/run`, `/api/audit/export`), custom `aegis402-mcp` stdio MCP server (`@modelcontextprotocol/sdk`), and CLI (`aegis402-cli`).
-- [`packages/web`](packages/web): React 19 + Vite console with explicit settlement mode badging (`live-testnet-bft` vs `facilitator-verified-simulated`), interactive Breaker Lab, and Art. 12 JSON export.
+- [`packages/core`](packages/core): Cross-chain CIS-8 signers (`viem` EVM + `node:crypto` Solana Ed25519), Concordium Testnet gRPC v2 client (`@concordium/web-sdk`), hosted Agent Registry MCP client (`network: "testnet"`), hardened ZKP `IdStatementBuilder` gate, `@x402/concordium` V1 sponsored `CCD` + `USDR`/`EURR` PLT gateway engine, fail-closed durable replay caches & spend-cap circuit breakers (`packages/core/src/storage/atomicJsonStore.ts`), offline Testnet preflight validator, 6-attack Breaker Lab harness, and hash-chained EU AI Act Art. 12 ledger.
+- [`packages/gateway`](packages/gateway): Express HTTP gateway (`/.well-known/agent-card.json`, `/api/verify-badge`, `/api/chain-snapshot`, `/api/protected/alpha-signal`, `/api/facilitator/{supported,verify,settle}`, `/api/breaker/run`, `/api/audit`, `/api/audit/export`) with durable `AEGIS_STATE_DIR` persistence, `aegis402-mcp` stdio MCP server (`@modelcontextprotocol/sdk`), and CLI (`aegis402-cli`).
+- [`packages/web`](packages/web): React 19 + Vite console with explicit settlement & static-preview mode badging, 9-rule `@x402/concordium` trace, 6-attack Breaker Lab, and hash-chained Art. 12 JSON export.
+
+---
 
 ## Quick Start
 
@@ -70,22 +160,24 @@ Run live Testnet read-only gRPC + hosted MCP integration tests alone:
 npm run test:live
 ```
 
-Validate offline + live read-only Testnet pipeline, or execute live Testnet minting. Owner, payer, and sponsor are three required export paths. Owner never defaults to the payer. `CONCORDIUM_WALLET_JSON_PATH` is rejected. The default `AEGIS_AGENT_URI` is `https://alphonshhhomenicmtu.github.io/aegis402-concordium/.well-known/agent-card.json`. Host that card before a real mint.
-
-`npm run demo:live-testnet -- --dry-run` reads Testnet and serializes a CIS-8004 `register` parameter. It does not broadcast. `--register-only` and `--single-tx` send one `CIS-8004.register` update and skip the x402 settle. A run with no flag sends that register and then the sponsored 0.01 CCD settlement.
-
-```bash
-npm run demo:live-testnet -- --dry-run
-
-CONCORDIUM_OWNER_WALLET_JSON_PATH=/path/to/owner.export \
-CONCORDIUM_PAYER_WALLET_JSON_PATH=/path/to/payer.export \
-CONCORDIUM_SPONSOR_WALLET_JSON_PATH=/path/to/sponsor.export \
-npm run preflight:testnet && npm run demo:live-testnet -- --register-only
-```
-
-Start gateway + UI in development:
+Start the Express gateway (with durable replay & Art. 12 persistence in `.aegis402-state/`, configurable via `AEGIS_STATE_DIR`) and React console locally:
 
 ```bash
 npm run dev:gateway
 npm run dev:web
 ```
+
+Execute live Concordium Testnet CIS-8004 registration and sponsored x402 settlement (requires three distinct funded Testnet `.export` wallets—`owner`, `payer`, and `sponsor`—satisfying x402 Rules 4 & 9, plus a hosted `AEGIS_AGENT_URI` defaulting to `https://alphonshhhomenicmtu.github.io/aegis402-concordium/.well-known/agent-card.json`):
+
+```bash
+# Dry-run: reads live Testnet and validates CIS-8004 register parameter serialization (no broadcast)
+npm run demo:live-testnet -- --dry-run
+
+# Live Testnet run (use --register-only to submit only CIS-8004.register, or omit for mint + sponsored 0.01 CCD settle)
+CONCORDIUM_OWNER_WALLET_JSON_PATH=/path/to/owner.export \
+CONCORDIUM_PAYER_WALLET_JSON_PATH=/path/to/payer.export \
+CONCORDIUM_SPONSOR_WALLET_JSON_PATH=/path/to/sponsor.export \
+npm run preflight:testnet && npm run demo:live-testnet
+```
+
+License: Apache-2.0

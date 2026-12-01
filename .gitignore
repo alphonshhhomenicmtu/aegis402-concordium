@@ -22,3 +22,6 @@ credentials.json
 npm-debug.log*
 .DS_Store
 coverage/
+
+# Durable runtime replay & audit state
+.aegis402-state/

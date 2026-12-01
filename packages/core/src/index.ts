@@ -1,5 +1,6 @@
 export * from "./constants.js";
 export * from "./types.js";
+export * from "./storage/atomicJsonStore.js";
 export * from "./crypto/crossChainKeys.js";
 export * from "./registry/mcpClient.js";
 export * from "./registry/chainClient.js";

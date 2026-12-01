@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import {
   AccountAddress,
   buildBasicAccountSigner,
@@ -26,8 +27,13 @@ import {
 import { ExactConcordiumScheme as ConcordiumFacilitatorScheme } from "@x402/concordium/exact/facilitator";
 import { ExactConcordiumScheme as ConcordiumServerScheme } from "@x402/concordium/exact/server";
 import type { Network, PaymentPayload, PaymentRequirements } from "@x402/core/types";
-import { Article12AuditLedger, buildArticle12AuditRecord } from "../audit/article12.js";
 import {
+  Article12AuditLedger,
+  buildArticle12AuditRecord,
+  type Article12AuditLedgerOptions,
+} from "../audit/article12.js";
+import {
+  AEGIS_PAYMENT_WINDOW_SECONDS,
   CONCORDIUM_BADGE_EXTENSION_URI,
   CONCORDIUM_NETWORKS,
   type ConcordiumNetworkId,
@@ -42,6 +48,7 @@ import {
   verifyCis8ProofLocally,
 } from "../crypto/crossChainKeys.js";
 import { ConcordiumRegistryClient, type RawAgentRecord } from "../registry/mcpClient.js";
+import { isDiskPersistencePath } from "../storage/atomicJsonStore.js";
 import type {
   AegisErrorCode,
   Article12AuditRecord,
@@ -55,7 +62,7 @@ import type {
   ZkpChallengeBinding,
   ZkpPresentationSubmission,
 } from "../types.js";
-import { ZkpVerifyAccessGate } from "../zkp/verifyAccess.js";
+import { ZkpVerifyAccessGate, type ZkpVerifyAccessGateOptions } from "../zkp/verifyAccess.js";
 import {
   buildRequestIntentFields,
   REQUEST_INTENT_CLOCK_SKEW_SECONDS,
@@ -67,6 +74,7 @@ import {
   signRequestIntentWithSolanaKey,
   verifyRequestIntent,
   type RequestIntentFields,
+  type RequestIntentNonceCacheOptions,
   type RequestIntentReasonCode,
   type SignedRequestIntent,
 } from "./requestIntent.js";
@@ -455,7 +463,7 @@ export interface ProtectedGatewayDecision {
 }
 
 /** Server-authoritative x402 payment window (seconds) used for both 402 challenges and settlement. */
-export const SERVER_MAX_TIMEOUT_SECONDS = 120;
+export const SERVER_MAX_TIMEOUT_SECONDS = AEGIS_PAYMENT_WINDOW_SECONDS;
 
 function mapIntentReasonToErrorCode(reason: RequestIntentReasonCode): AegisErrorCode {
   switch (reason) {
@@ -466,6 +474,7 @@ function mapIntentReasonToErrorCode(reason: RequestIntentReasonCode): AegisError
     case "INTENT_NOT_YET_VALID":
       return "ERR_EXPIRED";
     case "INTENT_REPLAY":
+    case "INTENT_CACHE_CAPACITY_EXCEEDED":
       return "ERR_REPLAY";
     default:
       return "ERR_INTENT_INVALID";
@@ -533,12 +542,17 @@ export class Aegis402FirewallEngine {
     priceAtomic?: string;
     registryClient?: ConcordiumRegistryClient;
     zkpGate?: ZkpVerifyAccessGate;
+    zkpGateOptions?: ZkpVerifyAccessGateOptions;
     auditLedger?: Article12AuditLedger;
+    auditLedgerOptions?: Article12AuditLedgerOptions;
     replayCache?: BoundedReplayCache;
     replayCacheOptions?: ReplayCacheOptions;
     circuitBreaker?: AgentSpendCircuitBreaker;
     circuitBreakerOptions?: VelocityCapConfig;
     intentNonceCache?: RequestIntentNonceCache;
+    intentNonceCacheOptions?: RequestIntentNonceCacheOptions;
+    /** Optional durable state directory persisting replay caches, ZKP consumed challenges, and the Article 12 hash chain across restarts (`":memory:"` or omitted = in-memory). */
+    stateDir?: string;
     enforceSanctionsDenylist?: boolean;
     allowedJurisdictions?: readonly string[];
     blockedJurisdictions?: readonly string[];
@@ -557,14 +571,32 @@ export class Aegis402FirewallEngine {
     this.defaultAllowedJurisdictions = opts?.allowedJurisdictions;
     this.defaultBlockedJurisdictions = opts?.blockedJurisdictions;
 
+    const durableDir = isDiskPersistencePath(opts?.stateDir) ? opts.stateDir.trim() : undefined;
+
     this.registryClient =
       opts?.registryClient ?? new ConcordiumRegistryClient({ defaultNetwork: this.network });
-    this.zkpGate = opts?.zkpGate ?? new ZkpVerifyAccessGate(this.nowFn);
-    this.auditLedger = opts?.auditLedger ?? new Article12AuditLedger();
+    this.zkpGate =
+      opts?.zkpGate ??
+      new ZkpVerifyAccessGate({
+        nowFn: this.nowFn,
+        persistencePath: durableDir
+          ? path.join(durableDir, "zkp-consumed-challenges.json")
+          : undefined,
+        ...opts?.zkpGateOptions,
+      });
+    this.auditLedger =
+      opts?.auditLedger ??
+      new Article12AuditLedger({
+        persistencePath: durableDir
+          ? path.join(durableDir, "article12-audit-ledger.jsonl")
+          : undefined,
+        ...opts?.auditLedgerOptions,
+      });
     this.replayCache =
       opts?.replayCache ??
       new BoundedReplayCache({
         nowFn: this.nowFn,
+        persistencePath: durableDir ? path.join(durableDir, "replay-cache.json") : undefined,
         ...opts?.replayCacheOptions,
       });
     this.circuitBreaker =
@@ -573,7 +605,13 @@ export class Aegis402FirewallEngine {
         nowFn: this.nowFn,
         ...opts?.circuitBreakerOptions,
       });
-    this.intentNonceCache = opts?.intentNonceCache ?? new RequestIntentNonceCache();
+    this.intentNonceCache =
+      opts?.intentNonceCache ??
+      new RequestIntentNonceCache({
+        nowEpochSecondsFn: () => Math.floor(this.nowFn() / 1000),
+        persistencePath: durableDir ? path.join(durableDir, "intent-nonces.json") : undefined,
+        ...opts?.intentNonceCacheOptions,
+      });
     this.serverScheme = new ConcordiumServerScheme();
 
     if (opts?.liveFacilitator) {
@@ -998,15 +1036,15 @@ export class Aegis402FirewallEngine {
         req.intentProof.externalKey.public_key_hex,
         req.requestIntent.fields.nonce,
       );
-      const fresh = this.intentNonceCache.consume(
+      const consumed = this.intentNonceCache.consumeDetailed(
         nonceKey,
         req.requestIntent.fields.expiresAt,
         Math.floor(nowMs / 1000),
       );
-      if (!fresh) {
-        intentReason = "INTENT_REPLAY";
-        intentStatus = 409;
-        intentDetail = "Request intent nonce was already used.";
+      if (!consumed.allowed) {
+        intentReason = consumed.reasonCode === "OK" ? "INTENT_REPLAY" : consumed.reasonCode;
+        intentStatus = consumed.httpStatus;
+        intentDetail = consumed.detail ?? "Request intent nonce was already used.";
       }
     }
     const signedFields = req.requestIntent?.fields;
@@ -1055,10 +1093,13 @@ export class Aegis402FirewallEngine {
     const replayKeys = bindingCheck.replayKeys ?? [];
     const replayLock = this.replayCache.tryAcquire(replayKeys, nowMs);
     if (!replayLock.allowed) {
+      const replayReason = replayLock.reasonCode ?? "ERR_REPLAY";
+      const replayErrCode = replayLock.errorCode ?? "ERR_REPLAY";
+      const replayStatus = replayLock.httpStatus ?? 409;
       const auditRecord = logDecision({
         decision: "DENY",
-        reasonCode: "ERR_REPLAY",
-        errorCode: "ERR_REPLAY",
+        reasonCode: replayReason,
+        errorCode: replayErrCode,
         badgeReport,
         zkpValid: true,
         zkpReasonCode: zkpRes.reasonCode,
@@ -1072,16 +1113,16 @@ export class Aegis402FirewallEngine {
           payerAccount: bindingCheck.sender ?? "",
           payToAccount: serverRequirements.payTo,
           feeSponsorAccount: this.feePayerAddress,
-          errorReason: "ERR_REPLAY",
-          errorCode: "ERR_REPLAY",
+          errorReason: replayReason,
+          errorCode: replayErrCode,
           settledAtUtc: new Date(nowMs).toISOString(),
         },
       });
       return {
         ok: false,
-        httpStatus: 409,
-        reasonCode: "ERR_REPLAY",
-        errorCode: "ERR_REPLAY",
+        httpStatus: replayStatus,
+        reasonCode: replayReason,
+        errorCode: replayErrCode,
         detail: replayLock.detail ?? "Payment authorization replay rejected.",
         badgeReport,
         auditRecord,

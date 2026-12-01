@@ -2,10 +2,19 @@ import crypto from "node:crypto";
 import type { Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
+  AEGIS_INTENT_CLOCK_SKEW_SECONDS,
+  AEGIS_INTENT_MAX_LIFETIME_SECONDS,
+} from "../constants.js";
+import {
   strip0x,
   verifyCis8ProofLocally,
   type EphemeralSolanaIdentity,
 } from "../crypto/crossChainKeys.js";
+import {
+  isDiskPersistencePath,
+  readJsonIfExistsSync,
+  writeJsonAtomicSync,
+} from "../storage/atomicJsonStore.js";
 import type { Cis8KeyBindingProof, Cis8ProofScheme } from "../types.js";
 import { canonicalConcordiumAccount } from "./securityGuard.js";
 
@@ -21,10 +30,10 @@ import { canonicalConcordiumAccount } from "./securityGuard.js";
  */
 export const REQUEST_INTENT_DOMAIN = "AEGIS402_INTENT";
 export const REQUEST_INTENT_VERSION = "v1";
-/** Longest validity window the gateway accepts between issuedAt and expiresAt. */
-export const REQUEST_INTENT_MAX_LIFETIME_SECONDS = 300;
+/** Longest validity window the gateway accepts between issuedAt and expiresAt (reconciled to 120 s). */
+export const REQUEST_INTENT_MAX_LIFETIME_SECONDS = AEGIS_INTENT_MAX_LIFETIME_SECONDS;
 /** Tolerated clock skew for an intent that claims to be issued slightly in the future. */
-export const REQUEST_INTENT_CLOCK_SKEW_SECONDS = 30;
+export const REQUEST_INTENT_CLOCK_SKEW_SECONDS = AEGIS_INTENT_CLOCK_SKEW_SECONDS;
 
 export interface RequestIntentFields {
   version: typeof REQUEST_INTENT_VERSION;
@@ -67,7 +76,8 @@ export type RequestIntentReasonCode =
   | "INTENT_EXPIRED"
   | "INTENT_WINDOW_TOO_LONG"
   | "INTENT_PAYMENT_MISMATCH"
-  | "INTENT_REPLAY";
+  | "INTENT_REPLAY"
+  | "INTENT_CACHE_CAPACITY_EXCEEDED";
 
 export interface RequestIntentVerification {
   valid: boolean;
@@ -196,7 +206,7 @@ export function buildRequestIntentFields(params: {
     challengeId: params.challengeId,
     nonce: (params.nonceHex ?? crypto.randomBytes(16).toString("hex")).toLowerCase(),
     issuedAt,
-    expiresAt: issuedAt + (params.lifetimeSeconds ?? 120),
+    expiresAt: issuedAt + (params.lifetimeSeconds ?? REQUEST_INTENT_MAX_LIFETIME_SECONDS),
     ownerAccount: canon("ownerAccount", params.ownerAccount),
     payerAccount: canon("payerAccount", params.payerAccount),
     payToAccount: canon("payToAccount", params.payToAccount),
@@ -416,36 +426,130 @@ export async function verifyRequestIntent(
   };
 }
 
+export interface RequestIntentNonceCacheOptions {
+  maxEntries?: number;
+  /** Optional on-disk JSON file path for durable cross-restart intent-nonce replay protection. */
+  persistencePath?: string;
+  nowEpochSecondsFn?: () => number;
+}
+
+export interface RequestIntentConsumeResult {
+  allowed: boolean;
+  reasonCode: "OK" | "INTENT_REPLAY" | "INTENT_CACHE_CAPACITY_EXCEEDED";
+  httpStatus: number;
+  detail?: string;
+}
+
+interface PersistedIntentNonceSnapshot {
+  schema: "aegis402-intent-nonces/v1";
+  entries: Array<[string, number]>;
+}
+
 /**
- * Single-use nonce store for request intents. Entries live until the intent's own expiry
- * plus clock skew, after which the time check alone rejects the intent.
+ * Single-use nonce store for request intents with fail-closed capacity guard and optional
+ * atomic disk persistence across process restarts. Entries live until the intent's own expiry
+ * plus clock skew, after which the time check alone rejects the intent. Unexpired entries are
+ * never evicted under flooding.
  */
 export class RequestIntentNonceCache {
   private readonly entries = new Map<string, number>();
   private readonly maxEntries: number;
+  private readonly persistencePath?: string;
+  private readonly nowEpochSecondsFn: () => number;
 
-  constructor(opts?: { maxEntries?: number }) {
-    this.maxEntries = opts?.maxEntries ?? 50_000;
+  constructor(opts?: RequestIntentNonceCacheOptions) {
+    this.maxEntries = Math.max(1, opts?.maxEntries ?? 50_000);
+    this.persistencePath = isDiskPersistencePath(opts?.persistencePath)
+      ? opts.persistencePath.trim()
+      : undefined;
+    this.nowEpochSecondsFn = opts?.nowEpochSecondsFn ?? (() => Math.floor(Date.now() / 1000));
+    this.loadFromDiskIfConfigured();
+  }
+
+  private loadFromDiskIfConfigured(): void {
+    if (!this.persistencePath) return;
+    const snap = readJsonIfExistsSync<PersistedIntentNonceSnapshot>(this.persistencePath);
+    if (!snap) return;
+    if (snap.schema !== "aegis402-intent-nonces/v1" || !Array.isArray(snap.entries)) {
+      throw new Error(`Invalid intent nonce persistence schema at '${this.persistencePath}'.`);
+    }
+    const nowSec = this.nowEpochSecondsFn();
+    for (const pair of snap.entries) {
+      if (
+        Array.isArray(pair) &&
+        pair.length === 2 &&
+        typeof pair[0] === "string" &&
+        typeof pair[1] === "number" &&
+        Number.isFinite(pair[1]) &&
+        pair[1] >= nowSec
+      ) {
+        this.entries.set(pair[0], pair[1]);
+      }
+    }
+  }
+
+  private persistSync(nowEpochSeconds: number): void {
+    if (!this.persistencePath) return;
+    this.sweep(nowEpochSeconds);
+    const snapshot: PersistedIntentNonceSnapshot = {
+      schema: "aegis402-intent-nonces/v1",
+      entries: Array.from(this.entries.entries()),
+    };
+    writeJsonAtomicSync(this.persistencePath, snapshot);
   }
 
   static keyFor(boundKeyHex: string, nonce: string): string {
     return `${strip0x(boundKeyHex).toLowerCase()}:${nonce}`;
   }
 
-  private sweep(nowEpochSeconds: number) {
+  private sweep(nowEpochSeconds: number): number {
+    let pruned = 0;
     for (const [k, exp] of this.entries) {
-      if (exp < nowEpochSeconds) this.entries.delete(k);
+      if (exp < nowEpochSeconds) {
+        this.entries.delete(k);
+        pruned += 1;
+      }
     }
+    return pruned;
+  }
+
+  /**
+   * Consumes a single-use intent nonce with explicit distinction between replay (409)
+   * and fail-closed capacity saturation (503). Never evicts unexpired nonces.
+   */
+  consumeDetailed(
+    key: string,
+    expiresAtEpochSeconds: number,
+    nowEpochSeconds: number,
+  ): RequestIntentConsumeResult {
+    const existing = this.entries.get(key);
+    if (existing !== undefined && existing >= nowEpochSeconds) {
+      return {
+        allowed: false,
+        reasonCode: "INTENT_REPLAY",
+        httpStatus: 409,
+        detail: "Request intent nonce was already used.",
+      };
+    }
+    if (this.entries.size >= this.maxEntries) {
+      this.sweep(nowEpochSeconds);
+    }
+    if (this.entries.size >= this.maxEntries) {
+      return {
+        allowed: false,
+        reasonCode: "INTENT_CACHE_CAPACITY_EXCEEDED",
+        httpStatus: 503,
+        detail: `Fail-closed intent nonce store at capacity (${this.entries.size}/${this.maxEntries} unexpired entries); refusing to evict unexpired nonces before TTL.`,
+      };
+    }
+    this.entries.set(key, expiresAtEpochSeconds + REQUEST_INTENT_CLOCK_SKEW_SECONDS);
+    this.persistSync(nowEpochSeconds);
+    return { allowed: true, reasonCode: "OK", httpStatus: 200 };
   }
 
   /** Returns false if the nonce was already used. Fails closed when the cache is full. */
   consume(key: string, expiresAtEpochSeconds: number, nowEpochSeconds: number): boolean {
-    const existing = this.entries.get(key);
-    if (existing !== undefined && existing >= nowEpochSeconds) return false;
-    if (this.entries.size >= this.maxEntries) this.sweep(nowEpochSeconds);
-    if (this.entries.size >= this.maxEntries) return false;
-    this.entries.set(key, expiresAtEpochSeconds + REQUEST_INTENT_CLOCK_SKEW_SECONDS);
-    return true;
+    return this.consumeDetailed(key, expiresAtEpochSeconds, nowEpochSeconds).allowed;
   }
 
   has(key: string): boolean {
