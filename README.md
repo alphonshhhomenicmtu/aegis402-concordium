@@ -13,19 +13,27 @@ Built for the **Concordium Trusted Agents Hackathon (Encode Club)** targeting **
 
 ## 60-Second Judge Verification
 
-### 1. Narrated Demo Walkthrough Index (`1m46s` on YouTube)
-- **00:00 – 00:04** — Overview: upgrading EVM & Solana AI agents with Concordium CIS-8004, ZKP Verify & Access, sponsored x402, and EU AI Act Art. 12 logging.
-- **00:04 – 00:11** — Concordium Testnet gRPC v2 consensus check, CIS-8004 `<12802,0>`, CIS-8 `<12801,0>`, and Agent Card SHA-256 verification against public Testnet registry sample `#1517`.
-- **00:11 – 00:19** — Verify & Access ZKP `IdStatementBuilder` age check (zero PII) + `@x402/concordium` 9-rule V1 sponsored settlement flow.
-- **00:19 – 00:27** — Adversarial Breaker Lab firing fail-closed attack scenarios against the policy firewall.
-- **00:27 – 00:39** — EU AI Act Article 12 tamper-evident audit ledger export and open-source Apache-2.0 summary *(walkthrough demo; does not broadcast a live Testnet write transaction)*.
+### 1. Live Concordium Testnet Verification Links (30 Seconds)
+- **Live CIS-8004 Agent Registry Contract (`<12802,0>`):** https://ccdexplorer.io/testnet/contract/12802/0
+- **Live CIS-8 External Key Registry Contract (`<12801,0>`):** https://ccdexplorer.io/testnet/contract/12801/0
+- **Hosted Aegis402 Agent Card:** https://alphonshhhomenicmtu.github.io/aegis402-concordium/.well-known/agent-card.json
+- **Live Interactive Console:** https://alphonshhhomenicmtu.github.io/aegis402-concordium/
 
-### 2. Interactive Console — Live vs. Static Mode & 3-Step Test Script (<30 Seconds)
-Because GitHub Pages serves static assets, the hosted console runs in **Static Preview (`facilitator-verified-simulated`)** mode—badged explicitly in both the top header pill and every settlement receipt—while running locally (`npm run dev:gateway && npm run dev:web`) connects the exact same UI to the Express gateway and live Testnet read-only gRPC/MCP verification.
+### 2. Narrated Demo Walkthrough (`1m46s` / `105.9s` on YouTube — under 3-min limit)
+1. **Architecture Overview** — Upgrading EVM & Solana AI agents with accountable Concordium CIS-8004 identity, zero-PII Verify & Access ZKP, gas-sponsored `@x402/concordium` settlement, and EU AI Act Art. 12 logging.
+2. **Live Concordium Testnet Read & CIS-8 Passport** — Testnet gRPC v2 consensus check, CIS-8004 `<12802,0>`, CIS-8 `<12801,0>`, and Agent Card SHA-256 verification against a public Testnet registry sample *(read-only public sample; not an Aegis402-controlled mint)*.
+3. **Verify & Access ZKP + `@x402/concordium` 9-Rule Flow** — `IdStatementBuilder` age check (zero PII) + 9-rule V1 sponsored settlement flow.
+4. **Adversarial Breaker Lab** — Firing fail-closed exploit scenarios against the policy firewall (expanded to 6 attacks in current `main`, including hijacked/replayed `AEGIS402_INTENT v1`).
+5. **EU AI Act Article 12 Audit Ledger** — SHA-256 hash-chained tamper-evident compliance dossier export.
+6. **Open-Source Roadmap & Honest Testnet Scope** — Apache-2.0 workspace summary and explicit disclosure that the walkthrough does not broadcast a controlled-wallet Testnet write transaction.
 
-1. **Happy Path (Identity + ZKP + Sponsored x402):** Open the **Identity & x402 Gateway** tab, choose `EVM Key` or `Solana Key` and `ZKP Policy: Age >= 18`, and click **Run Verified x402 Call**. Confirm `HTTP 200`, the verified `AEGIS402_INTENT v1` nonce/expiry block, all 9 `@x402/concordium` facilitator rule checks, and the settlement receipt.
-2. **Adversarial Breaker Lab (6/6 Fail-Closed):** Switch to **Adversarial Breaker Lab** and click **Run All 6 Attacks** (including Attack #6 *Replayed / Hijacked Request Intent*). Confirm `6 / 6` blocked with `0` policy bypasses.
-3. **EU AI Act Article 12 Hash-Chained Dossier:** Switch to **EU AI Act Art. 12 Ledger**, inspect the monotonic `#seq`, `prevHash`, and `recordSha256Hex` hash chain linking every ALLOW/DENY record, and click **Export Art. 12 JSON**.
+### 3. Interactive Console — Live Testnet Reads + Simulated x402 Sandbox (<30 Seconds)
+On GitHub Pages, the console queries **live Concordium Testnet telemetry and CIS-8004/CIS-8 badges directly in the browser** via Concordium's CORS-enabled hosted Testnet Indexer (`agent-registry-indexer.concordium.com`) and Agent Registry MCP (`agent-registry-mcp.concordium.com`), while running x402 settlement and Breaker Lab evaluations in an explicitly badged **Simulated x402 Sandbox (`facilitator-verified-simulated`)** with zero fabricated CCDExplorer transaction links. Running locally (`npm run dev:gateway && npm run dev:web`) connects the exact same UI to the Express gateway and direct Testnet gRPC v2.
+
+1. **Live Testnet CIS-8004 & CIS-8 Verification:** Open **Identity & x402 Gateway**. Watch live Testnet block height and CIS-8004 `<12802,0>` / CIS-8 `<12801,0>` badge verification load automatically for public sample `#2042` (`JyP9Yc4Kb442egVza5atw`, CIS-8 bound), or click **Live Fail-Closed Sample (#1517 · Card 404)** to watch Aegis402 fail closed on an unreachable off-chain Agent Card. You can also paste any live Testnet CIS-2 badge address.
+2. **Happy Path (ZKP + `AEGIS402_INTENT v1` + 9-Rule x402):** Select `EVM Key` or `Solana Key` and `ZKP Policy: Age >= 18`, then click **Run Verified x402 Call**. Confirm `HTTP 200`, the verified `AEGIS402_INTENT v1` nonce/expiry block, all 9 `@x402/concordium` facilitator rule checks, and the settlement receipt.
+3. **Adversarial Breaker Lab (6/6 Fail-Closed):** Switch to **Adversarial Breaker Lab** and click **Run All 6 Attacks**. Confirm `6 / 6` blocked with `0` policy bypasses.
+4. **EU AI Act Article 12 Hash-Chained Dossier:** Switch to **EU AI Act Art. 12 Ledger**, click **Verify SHA-256 Chain** to cryptographically validate every `seq`, `prevHash`, and `recordSha256Hex`, then click **Export Art. 12 JSON** (independently verifiable offline via `aegis402-cli verify-audit-bundle <file.json>`).
 
 ---
 
@@ -111,7 +119,7 @@ Every interactive request-scoped window is reconciled to **120 seconds** across 
 Every ALLOW and DENY decision is appended to `Article12AuditLedger` (`packages/core/src/audit/article12.ts`), forming a chronological **SHA-256 hash chain** persisted as append-only JSONL (`article12-audit-ledger.jsonl` when `stateDir` is configured):
 
 - **Chain Structure:** Monotonic `seq` (`1, 2, 3, ...`), `prevHash` (`"0".repeat(64)` genesis for `seq === 1`, then prior record's `recordSha256Hex`), and canonical key-sorted SHA-256 `recordSha256Hex` covering `seq`, `prevHash`, and all payload fields.
-- **Verification API:** `verifyArticle12Chain(records)` and `ledger.verifyChain()` validate sequence continuity, `prevHash` chaining, and per-record canonical SHA-256 digests—detecting field modifications, deleted records/gaps, reordered records, or genesis tampering. Exported bundles (`GET /api/audit/export`) include `genesisHash`, `headHash`, `chainIntegrity`, and `article12FieldMapping`.
+- **Verification API & Offline CLI:** `verifyArticle12Chain(records)`, `ledger.verifyChain()`, `GET /api/audit/verify`, MCP tool `verify_article12_audit_chain`, and offline CLI `aegis402-cli verify-audit-bundle <file.json|.jsonl>` validate sequence continuity, `prevHash` chaining, and per-record canonical SHA-256 digests—detecting field modifications, deleted records/gaps, reordered records, or genesis tampering. Exported bundles (`GET /api/audit/export`) include `genesisHash`, `headHash`, `chainIntegrity`, and `article12FieldMapping`.
 
 ### Regulation (EU) 2024/1689 Article 12 Field Mapping
 
@@ -129,9 +137,10 @@ Every ALLOW and DENY decision is appended to `Article12AuditLedger` (`packages/c
 
 | Verification Surface | Current Status | Evidence / Command |
 |---|---|---|
-| **Unit, Security, Replay, ZKP, PLT & Hash-Chain Suite** | **Verified (70/70 PASS, 14 files)** | `npm test` (Vitest 3.2.7) |
-| **Live Concordium Testnet Read-Only (gRPC v2 + Hosted MCP)** | **Verified Live** | `npm run test:live` (`tests/liveTestnetRead.test.ts` queries `grpc.testnet.concordium.com:20000` consensus, CIS-8004 `<12802,0>`, CIS-8 `<12801,0>`, and public Testnet badge `#1517` `JyP9YMpZiLonUUpnUG9Xc`) |
+| **Unit, Security, Replay, ZKP, PLT, CLI/API & Hash-Chain Suite** | **Verified (76/76 PASS, 15 files)** | `npm test` (Vitest 3.2.7, verified 2026-12-09) |
+| **Live Concordium Testnet Read-Only (gRPC v2 + Hosted MCP)** | **Verified Live (3/3 PASS)** | `npm run test:live` (`tests/liveTestnetRead.test.ts` queries `grpc.testnet.concordium.com:20000` consensus, CIS-8004 `<12802,0>`, CIS-8 `<12801,0>`, dynamically verifies a live Active CIS-8-bound sample badge `#2042` `JyP9Yc4Kb442egVza5atw` + live EVM/Solana CIS-8 canonical bytes signing, and proves fail-closed 404 handling on `#1517`) |
 | **3-Wallet Offline Testnet Preflight (CIS-8004 + CIS-8 + CCD & USDR PLT)** | **Verified Offline** | `npm run preflight:testnet` (`scripts/preflight-testnet.ts`) |
+| **Live Testnet Dry-Run (gRPC + Live `<12802,0>` Embedded Schema Serialization)** | **Verified Live Read** | `npm run demo:live-testnet -- --dry-run` (serializes 128-byte `CIS-8004.register` payload against live `<12802,0>` embedded schema without broadcasting) |
 | **Live Testnet Write Transactions (Mint + Sponsored x402 Settle)** | **Pending Funded 3-Wallet Run** | No `docs/live-testnet-receipt.json` or controlled-wallet CCDExplorer tx hash is committed yet. Run `npm run demo:live-testnet` with 3 funded Testnet `.export` wallets (`owner`, `payer`, `sponsor`) and a hosted `/.well-known/agent-card.json` to broadcast and save a real receipt. |
 
 ---
@@ -139,8 +148,8 @@ Every ALLOW and DENY decision is appended to `Article12AuditLedger` (`packages/c
 ## Workspace Packages
 
 - [`packages/core`](packages/core): Cross-chain CIS-8 signers (`viem` EVM + `node:crypto` Solana Ed25519), Concordium Testnet gRPC v2 client (`@concordium/web-sdk`), hosted Agent Registry MCP client (`network: "testnet"`), hardened ZKP `IdStatementBuilder` gate, `@x402/concordium` V1 sponsored `CCD` + `USDR`/`EURR` PLT gateway engine, fail-closed durable replay caches & spend-cap circuit breakers (`packages/core/src/storage/atomicJsonStore.ts`), offline Testnet preflight validator, 6-attack Breaker Lab harness, and hash-chained EU AI Act Art. 12 ledger.
-- [`packages/gateway`](packages/gateway): Express HTTP gateway (`/.well-known/agent-card.json`, `/api/verify-badge`, `/api/chain-snapshot`, `/api/protected/alpha-signal`, `/api/facilitator/{supported,verify,settle}`, `/api/breaker/run`, `/api/audit`, `/api/audit/export`) with durable `AEGIS_STATE_DIR` persistence, `aegis402-mcp` stdio MCP server (`@modelcontextprotocol/sdk`), and CLI (`aegis402-cli`).
-- [`packages/web`](packages/web): React 19 + Vite console with explicit settlement & static-preview mode badging, 9-rule `@x402/concordium` trace, 6-attack Breaker Lab, and hash-chained Art. 12 JSON export.
+- [`packages/gateway`](packages/gateway): Express HTTP gateway (`/.well-known/agent-card.json`, `/health`, `/api/verify-badge`, `/api/chain-snapshot`, `/api/protected/alpha-signal`, `/api/facilitator/{supported,verify,settle}`, `/api/breaker/run`, `/api/audit`, `/api/audit/verify`, `/api/audit/export`) with durable `AEGIS_STATE_DIR` persistence, `aegis402-mcp` stdio MCP server (9 tools via `@modelcontextprotocol/sdk`), and CLI (`aegis402-cli`, including offline `verify-audit-bundle`).
+- [`packages/web`](packages/web): React 19 + Vite console with direct browser-to-Concordium live Testnet telemetry & CIS-8004/CIS-8 badge verification, clickable CCDExplorer contract links (`<12802,0>` & `<12801,0>`), explicit simulated x402 sandbox badging, 9-rule `@x402/concordium` trace, 6-attack Breaker Lab, and interactive SHA-256 chain verification + Art. 12 JSON export.
 
 ---
 

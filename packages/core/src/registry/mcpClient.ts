@@ -216,9 +216,10 @@ export class ConcordiumRegistryClient {
   async listIndexedAgents(
     network: ConcordiumNetworkId = this.defaultNetwork,
     limit = 10,
+    offset = 0,
   ): Promise<{ network: string; count: number; total: number; agents: Array<Record<string, unknown>> }> {
     const res = await this.fetchWithTimeout(
-      `${this.indexerUrl}/agents?network=${encodeURIComponent(network)}&limit=${limit}`,
+      `${this.indexerUrl}/agents?network=${encodeURIComponent(network)}&limit=${limit}&offset=${offset}`,
     );
     if (!res.ok) {
       throw new Error(`Indexer /agents HTTP ${res.status}`);
@@ -229,6 +230,76 @@ export class ConcordiumRegistryClient {
       total: number;
       agents: Array<Record<string, unknown>>;
     };
+  }
+
+  /**
+   * Discovers and verifies a currently live, Active CIS-8004 agent badge on the target
+   * Concordium network whose off-chain Agent Card returns HTTP 200 and matches on-chain
+   * SHA-256 `metadata_hash`. Checks `preferredTokenAddresses` first, then falls back to
+   * recent indexed agents so read-only live integration checks never flake if a single
+   * third-party participant removes their off-chain Agent Card URL.
+   */
+  async discoverLiveValidBadge(opts?: {
+    network?: ConcordiumNetworkId;
+    preferredTokenAddresses?: readonly string[];
+    requireCis8?: boolean;
+    maxCandidates?: number;
+  }): Promise<BadgeVerificationReport> {
+    const network = opts?.network ?? this.defaultNetwork;
+    const requireCis8 = opts?.requireCis8 ?? false;
+    const maxCandidates = Math.max(1, opts?.maxCandidates ?? 20);
+    const seen = new Set<string>();
+
+    for (const addr of opts?.preferredTokenAddresses ?? []) {
+      if (!addr || seen.has(addr)) continue;
+      seen.add(addr);
+      try {
+        const rep = await this.verifyAgentBadge({ tokenAddress: addr, network });
+        if (rep.badgeValid && (!requireCis8 || rep.externalReference?.kind === "Cis8")) {
+          return rep;
+        }
+      } catch {
+        // Continue to next candidate
+      }
+    }
+
+    const indexProbe = await this.listIndexedAgents(network, 1, 0);
+    const startId = Math.max(0, indexProbe.total - 1);
+    const endId = Math.max(0, startId - maxCandidates + 1);
+    let fallbackValidWithoutCis8: BadgeVerificationReport | null = null;
+
+    for (let id = startId; id >= endId; id -= 1) {
+      let raw: RawAgentRecord | null = null;
+      try {
+        raw = await this.getAgentByTokenId(id, network);
+      } catch {
+        continue;
+      }
+      if (!raw || raw.status !== "Active" || !raw.token_address || seen.has(raw.token_address)) {
+        continue;
+      }
+      seen.add(raw.token_address);
+      try {
+        const rep = await this.verifyAgentBadge({ tokenAddress: raw.token_address, network });
+        if (rep.badgeValid) {
+          if (!requireCis8 || rep.externalReference?.kind === "Cis8") {
+            return rep;
+          }
+          if (!fallbackValidWithoutCis8) {
+            fallbackValidWithoutCis8 = rep;
+          }
+        }
+      } catch {
+        // Continue scanning
+      }
+    }
+
+    if (fallbackValidWithoutCis8) {
+      return fallbackValidWithoutCis8;
+    }
+    throw new Error(
+      `No live Active CIS-8004 badge with reachable matching Agent Card found across ${seen.size} candidates on ${network}.`,
+    );
   }
 
   /**

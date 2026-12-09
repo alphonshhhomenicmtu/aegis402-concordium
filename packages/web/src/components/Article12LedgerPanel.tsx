@@ -1,21 +1,36 @@
-import type { Article12AuditRecord } from "@aegis402/core";
-import { Download, RefreshCw } from "lucide-react";
+import type { Article12AuditRecord, Article12ChainVerificationResult } from "@aegis402/core";
+import { CheckCircle2, Download, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 
 interface Props {
   records: Article12AuditRecord[];
+  chainIntegrity: Article12ChainVerificationResult | null;
+  verifyingChain?: boolean;
   onRefresh: () => void;
+  onVerifyChain: () => void;
   onDownloadBundle: () => void;
 }
 
-export function Article12LedgerPanel({ records, onRefresh, onDownloadBundle }: Props) {
+export function Article12LedgerPanel({
+  records,
+  chainIntegrity,
+  verifyingChain = false,
+  onRefresh,
+  onVerifyChain,
+  onDownloadBundle,
+}: Props) {
   const allowCount = records.filter((r) => r.decision === "ALLOW").length;
   const denyCount = records.filter((r) => r.decision === "DENY").length;
+  const chainValid = chainIntegrity ? chainIntegrity.valid : true;
 
   return (
     <section className="card">
       <div className="card-header">
         <h2>4. EU AI Act Article 12 Compliance Ledger</h2>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button className="btn btn-secondary" onClick={onVerifyChain} disabled={verifyingChain}>
+            <ShieldCheck size={13} />
+            {verifyingChain ? "Verifying..." : "Verify SHA-256 Chain"}
+          </button>
           <button className="btn btn-secondary" onClick={onRefresh}>
             <RefreshCw size={13} />
             Refresh
@@ -31,7 +46,7 @@ export function Article12LedgerPanel({ records, onRefresh, onDownloadBundle }: P
         Every request appends to a tamper-evident SHA-256 hash chain (<code>seq</code>,{" "}
         <code>prevHash</code>, <code>recordSha256Hex</code>) linking external EVM/Solana key,
         CIS-8004 accountable owner, zero-PII ZKP decision, and x402 settlement outcome (Regulation
-        (EU) 2024/1689 Art. 12).
+        (EU) 2024/1689 Art. 12(1)–(3)).
       </p>
 
       <div className="metrics-bar">
@@ -52,10 +67,29 @@ export function Article12LedgerPanel({ records, onRefresh, onDownloadBundle }: P
           <div className="metric-label">DENY Blocks</div>
         </div>
         <div className="metric-card">
-          <div className="metric-num" style={{ fontSize: 14, paddingTop: 4, color: "var(--ok)" }}>
-            SHA-256 Hash Chain
+          <div
+            className="metric-num"
+            style={{
+              fontSize: 13,
+              paddingTop: 4,
+              color: chainValid ? "var(--ok)" : "var(--danger)",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            {chainValid ? <CheckCircle2 size={14} /> : <ShieldAlert size={14} />}
+            {chainIntegrity
+              ? chainValid
+                ? `VERIFIED (${chainIntegrity.checkedCount} sealed)`
+                : `TAMPER DETECTED @ #${chainIntegrity.brokenAtSeq ?? "?"}`
+              : "SHA-256 Hash Chain"}
           </div>
-          <div className="metric-label">Reg. (EU) 2024/1689 Art. 12</div>
+          <div className="metric-label">
+            {chainIntegrity?.headHash
+              ? `Head: ${chainIntegrity.headHash.slice(0, 16)}...`
+              : "Reg. (EU) 2024/1689 Art. 12"}
+          </div>
         </div>
       </div>
 

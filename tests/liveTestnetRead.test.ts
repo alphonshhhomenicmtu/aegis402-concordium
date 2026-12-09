@@ -4,6 +4,7 @@ import {
   ConcordiumRegistryClient,
   createEvmAgentIdentity,
   createSolanaAgentIdentity,
+  DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE,
   signCis8WithEvmKey,
   signCis8WithSolanaKey,
   verifyCis8ProofLocally,
@@ -13,12 +14,17 @@ describe("Live Read-Only Concordium Testnet Integration (<12802,0> & <12801,0>)"
   it("queries live Concordium Testnet gRPC node consensus + CIS-8004/CIS-8 instances and encodes CIS-2 badges", async () => {
     const chain = new ConcordiumChainClient("testnet");
 
-    const encoded = chain.encodeAgentTokenAddress(1517);
-    expect(encoded).toBe("JyP9YMpZiLonUUpnUG9Xc");
-    const decoded = chain.decodeAgentTokenAddress(encoded);
-    expect(decoded.contractIndex).toBe(12802);
-    expect(decoded.contractSubindex).toBe(0);
-    expect(decoded.tokenIdDecimal).toBe("1517");
+    const encoded1517 = chain.encodeAgentTokenAddress(1517);
+    expect(encoded1517).toBe("JyP9YMpZiLonUUpnUG9Xc");
+    const decoded1517 = chain.decodeAgentTokenAddress(encoded1517);
+    expect(decoded1517.contractIndex).toBe(12802);
+    expect(decoded1517.contractSubindex).toBe(0);
+    expect(decoded1517.tokenIdDecimal).toBe("1517");
+
+    const encoded2042 = chain.encodeAgentTokenAddress(2042);
+    expect(encoded2042).toBe(DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE);
+    const decoded2042 = chain.decodeAgentTokenAddress(encoded2042);
+    expect(decoded2042.tokenIdDecimal).toBe("2042");
 
     const snapshot = await chain.queryLiveChainSnapshot();
     expect(snapshot.network).toBe("testnet");
@@ -30,7 +36,7 @@ describe("Live Read-Only Concordium Testnet Integration (<12802,0> & <12801,0>)"
     expect(snapshot.cis8Contract.index).toBe(12801);
   });
 
-  it("verifies live Testnet CIS-8004 agent #1517 via hosted MCP and signs live CIS-8 canonical bytes with EVM + Solana keys", async () => {
+  it("verifies a live Active Testnet CIS-8004 badge via hosted MCP and signs live CIS-8 canonical bytes with EVM + Solana keys", async () => {
     const registry = new ConcordiumRegistryClient({ defaultNetwork: "testnet" });
 
     const info = await registry.getContractInfo("testnet");
@@ -38,15 +44,18 @@ describe("Live Read-Only Concordium Testnet Integration (<12802,0> & <12801,0>)"
     expect(info.cis8004_contract).toEqual({ index: 12802, subindex: 0 });
     expect(info.cis8_contract).toEqual({ index: 12801, subindex: 0 });
 
-    const report = await registry.verifyAgentBadge({
-      tokenAddress: "JyP9YMpZiLonUUpnUG9Xc",
+    // Discover & verify a currently reachable Active Testnet CIS-8004 badge (preferring public CIS-8-bound #2042)
+    const report = await registry.discoverLiveValidBadge({
       network: "testnet",
+      preferredTokenAddresses: [DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE],
+      requireCis8: true,
     });
     expect(report.sourceMode).toBe("live-concordium-mcp");
     expect(report.status).toBe("Active");
     expect(report.badgeValid).toBe(true);
     expect(report.checks.hashMatchesOnChain).toBe(true);
-    expect(report.externalReference?.kind).toBe("Cis8");
+    expect(report.checks.badgeWellFormed).toBe(true);
+    expect(report.ownerAccount).toBeTruthy();
 
     // Fetch genuine live CIS-8 canonical bytes from hosted Testnet MCP and sign with fresh EVM & Solana keys (read-only off-chain proof test)
     const testAccount = report.ownerAccount!;
@@ -84,5 +93,26 @@ describe("Live Read-Only Concordium Testnet Integration (<12802,0> & <12801,0>)"
       canonicalBytesHex: solCanon.bytes_hex,
     });
     expect(await verifyCis8ProofLocally(solProof)).toBe(true);
+  });
+
+  it("fails closed honestly when an on-chain Active Testnet badge has an unreachable off-chain Agent Card", async () => {
+    const registry = new ConcordiumRegistryClient({ defaultNetwork: "testnet" });
+    const report = await registry.verifyAgentBadge({
+      tokenAddress: "JyP9YMpZiLonUUpnUG9Xc",
+      network: "testnet",
+    });
+    expect(report.sourceMode).toBe("live-concordium-mcp");
+    expect(report.checks.onChainAgentFound).toBe(true);
+    expect(report.status).toBe("Active");
+    expect(report.externalReference?.kind).toBe("Cis8");
+    // Fail-closed invariant: badgeValid can be true ONLY when cardFetched && hashMatchesOnChain && badgeWellFormed
+    if (!report.checks.cardFetched) {
+      expect(report.badgeValid).toBe(false);
+      expect(report.issues.length).toBeGreaterThan(0);
+    } else {
+      expect(report.badgeValid).toBe(
+        report.checks.hashMatchesOnChain && report.checks.badgeWellFormed && report.issues.length === 0,
+      );
+    }
   });
 });

@@ -1,28 +1,36 @@
 import { useEffect, useState } from "react";
-import type { Article12AuditRecord, BadgeVerificationReport, BreakerScenarioResult } from "@aegis402/core";
-import { Activity, FileCheck2, Flame, Shield } from "lucide-react";
+import type {
+  Article12AuditRecord,
+  Article12ChainVerificationResult,
+  BadgeVerificationReport,
+  BreakerScenarioResult,
+} from "@aegis402/core";
+import { Activity, ExternalLink, FileCheck2, Flame, Shield } from "lucide-react";
 import { IdentityPassportPanel } from "./components/IdentityPassportPanel";
 import { X402GatewayFlow } from "./components/X402GatewayFlow";
 import { BreakerLabPanel } from "./components/BreakerLabPanel";
 import { Article12LedgerPanel } from "./components/Article12LedgerPanel";
 import {
+  CCDEXPLORER_CIS8_URL,
+  CCDEXPLORER_CIS8004_URL,
+  DEFAULT_LIVE_TESTNET_BADGE,
   exportStaticAuditBundle,
+  fetchLiveTestnetChainSnapshot,
   getStaticAuditRecords,
-  getStaticChainSnapshot,
+  HOSTED_AGENT_CARD_URL,
   isStaticDemoMode,
   runBreakerAttackStatic,
   runSponsoredFlowStatic,
-  verifyBadgeStatic,
+  verifyBadgeLiveFromBrowser,
+  verifyStaticAuditChain,
   type ChainSnapshot,
 } from "./demoFallback";
-
-const DEFAULT_TESTNET_BADGE = "JyP9YMpZiLonUUpnUG9Xc";
 
 type TabKey = "gateway" | "breaker" | "ledger";
 
 export function App() {
   const [tab, setTab] = useState<TabKey>("gateway");
-  const [tokenAddress, setTokenAddress] = useState(DEFAULT_TESTNET_BADGE);
+  const [tokenAddress, setTokenAddress] = useState(DEFAULT_LIVE_TESTNET_BADGE);
   const [passportLoading, setPassportLoading] = useState(false);
   const [passportReport, setPassportReport] = useState<BadgeVerificationReport | null>(null);
   const [passportError, setPassportError] = useState<string | null>(null);
@@ -36,36 +44,48 @@ export function App() {
   const [breakerResults, setBreakerResults] = useState<Record<string, BreakerScenarioResult>>({});
   const [runningAttack, setRunningAttack] = useState<string | null>(null);
   const [auditRecords, setAuditRecords] = useState<Article12AuditRecord[]>([]);
+  const [chainIntegrity, setChainIntegrity] = useState<Article12ChainVerificationResult | null>(
+    null,
+  );
+  const [verifyingChain, setVerifyingChain] = useState(false);
   const [staticMode, setStaticMode] = useState<boolean>(() => isStaticDemoMode());
 
   async function refreshChainSnapshot() {
     if (staticMode) {
-      setChainSnapshot(getStaticChainSnapshot());
+      setChainSnapshot(await fetchLiveTestnetChainSnapshot());
       return;
     }
     try {
       const res = await fetch("/api/chain-snapshot");
       if (res.ok) {
-        setChainSnapshot((await res.json()) as ChainSnapshot);
+        const live = (await res.json()) as ChainSnapshot;
+        setChainSnapshot({ ...live, liveFromTestnet: true });
         return;
       }
     } catch {
       // Gateway may not be running in static preview mode
     }
     setStaticMode(true);
-    setChainSnapshot(getStaticChainSnapshot());
+    setChainSnapshot(await fetchLiveTestnetChainSnapshot());
   }
 
   async function refreshAuditLedger() {
     if (staticMode) {
       setAuditRecords(getStaticAuditRecords());
+      setChainIntegrity(await verifyStaticAuditChain());
       return;
     }
     try {
       const res = await fetch("/api/audit");
       if (res.ok) {
-        const data = (await res.json()) as { records: Article12AuditRecord[] };
+        const data = (await res.json()) as {
+          records: Article12AuditRecord[];
+          chainIntegrity?: Article12ChainVerificationResult;
+        };
         setAuditRecords(data.records ?? []);
+        if (data.chainIntegrity) {
+          setChainIntegrity(data.chainIntegrity);
+        }
         return;
       }
     } catch {
@@ -73,30 +93,53 @@ export function App() {
     }
     setStaticMode(true);
     setAuditRecords(getStaticAuditRecords());
+    setChainIntegrity(await verifyStaticAuditChain());
   }
 
-  async function handleInspectBadge() {
+  async function handleVerifyAuditChain() {
+    setVerifyingChain(true);
+    try {
+      if (staticMode) {
+        setChainIntegrity(await verifyStaticAuditChain());
+        return;
+      }
+      const res = await fetch("/api/audit/verify");
+      if (res.ok || res.status === 409) {
+        const data = (await res.json()) as { chainIntegrity: Article12ChainVerificationResult };
+        setChainIntegrity(data.chainIntegrity);
+        return;
+      }
+      setChainIntegrity(await verifyStaticAuditChain());
+    } catch {
+      setChainIntegrity(await verifyStaticAuditChain());
+    } finally {
+      setVerifyingChain(false);
+    }
+  }
+
+  async function handleInspectBadge(overrideToken?: string) {
+    const targetToken = (overrideToken ?? tokenAddress).trim();
     setPassportLoading(true);
     setPassportError(null);
     if (staticMode) {
-      setPassportReport(verifyBadgeStatic(tokenAddress));
+      setPassportReport(await verifyBadgeLiveFromBrowser(targetToken));
       setPassportLoading(false);
       return;
     }
     try {
       const res = await fetch(
-        `/api/verify-badge?tokenAddress=${encodeURIComponent(tokenAddress.trim())}&network=testnet`,
+        `/api/verify-badge?tokenAddress=${encodeURIComponent(targetToken)}&network=testnet`,
       );
       if (!res.ok) {
         setStaticMode(true);
-        setPassportReport(verifyBadgeStatic(tokenAddress));
+        setPassportReport(await verifyBadgeLiveFromBrowser(targetToken));
       } else {
         const data = await res.json();
         setPassportReport(data as BadgeVerificationReport);
       }
     } catch {
       setStaticMode(true);
-      setPassportReport(verifyBadgeStatic(tokenAddress));
+      setPassportReport(await verifyBadgeLiveFromBrowser(targetToken));
     } finally {
       setPassportLoading(false);
     }
@@ -113,6 +156,7 @@ export function App() {
         });
         setFlowResponse(data);
         setAuditRecords(getStaticAuditRecords());
+        setChainIntegrity(await verifyStaticAuditChain());
         return;
       }
       const res = await fetch("/api/demo/sponsored-call", {
@@ -133,6 +177,7 @@ export function App() {
         });
         setFlowResponse(data);
         setAuditRecords(getStaticAuditRecords());
+        setChainIntegrity(await verifyStaticAuditChain());
         return;
       }
       const data = await res.json();
@@ -147,6 +192,7 @@ export function App() {
       });
       setFlowResponse(data);
       setAuditRecords(getStaticAuditRecords());
+      setChainIntegrity(await verifyStaticAuditChain());
     } finally {
       setFlowLoading(false);
     }
@@ -159,6 +205,7 @@ export function App() {
         const data = await runBreakerAttackStatic(attackId);
         setBreakerResults((prev) => ({ ...prev, [attackId]: data }));
         setAuditRecords(getStaticAuditRecords());
+        setChainIntegrity(await verifyStaticAuditChain());
         return;
       }
       const res = await fetch("/api/breaker/run", {
@@ -171,6 +218,7 @@ export function App() {
         const data = await runBreakerAttackStatic(attackId);
         setBreakerResults((prev) => ({ ...prev, [attackId]: data }));
         setAuditRecords(getStaticAuditRecords());
+        setChainIntegrity(await verifyStaticAuditChain());
         return;
       }
       const data = (await res.json()) as BreakerScenarioResult;
@@ -181,6 +229,7 @@ export function App() {
       const data = await runBreakerAttackStatic(attackId);
       setBreakerResults((prev) => ({ ...prev, [attackId]: data }));
       setAuditRecords(getStaticAuditRecords());
+      setChainIntegrity(await verifyStaticAuditChain());
     } finally {
       setRunningAttack(null);
     }
@@ -202,7 +251,7 @@ export function App() {
 
   function handleDownloadBundle() {
     if (staticMode) {
-      exportStaticAuditBundle();
+      void exportStaticAuditBundle();
       return;
     }
     window.open("/api/audit/export", "_blank", "noopener,noreferrer");
@@ -230,11 +279,36 @@ export function App() {
           </p>
         </div>
         <div className="pill-row">
-          <span className="pill pill-live">CIS-8004 &lt;12802,0&gt;</span>
-          <span className="pill pill-teal">CIS-8 &lt;12801,0&gt;</span>
+          <a
+            className="pill pill-live"
+            href={CCDEXPLORER_CIS8004_URL}
+            target="_blank"
+            rel="noreferrer"
+            style={{ textDecoration: "none" }}
+          >
+            CIS-8004 &lt;12802,0&gt; <ExternalLink size={10} />
+          </a>
+          <a
+            className="pill pill-teal"
+            href={CCDEXPLORER_CIS8_URL}
+            target="_blank"
+            rel="noreferrer"
+            style={{ textDecoration: "none" }}
+          >
+            CIS-8 &lt;12801,0&gt; <ExternalLink size={10} />
+          </a>
+          <a
+            className="pill"
+            href={HOSTED_AGENT_CARD_URL}
+            target="_blank"
+            rel="noreferrer"
+            style={{ textDecoration: "none", color: "var(--accent)" }}
+          >
+            Agent Card <ExternalLink size={10} />
+          </a>
           <span className={`pill ${staticMode ? "pill-sim" : "pill-live"}`}>
             {staticMode
-              ? "Static Preview (facilitator-verified-simulated)"
+              ? "Live Testnet Reads · Simulated x402 Sandbox"
               : "Connected to Local Gateway"}
           </span>
         </div>
@@ -244,29 +318,50 @@ export function App() {
         <div className="telemetry-cell">
           <span className="telemetry-label">Concordium Network</span>
           <span className="telemetry-value">
-            {chainSnapshot ? `${chainSnapshot.network.toUpperCase()} (${chainSnapshot.grpcEndpoint})` : "Testnet gRPC v2"}
+            {chainSnapshot
+              ? `${chainSnapshot.network.toUpperCase()} (${chainSnapshot.grpcEndpoint})`
+              : "Connecting to Testnet..."}
           </span>
         </div>
         <div className="telemetry-cell">
           <span className="telemetry-label">Finalized / Best Block</span>
           <span className="telemetry-value">
             {chainSnapshot
-              ? `#${chainSnapshot.lastFinalizedBlockHeight} / #${chainSnapshot.bestBlockHeight}`
+              ? `#${Number(chainSnapshot.lastFinalizedBlockHeight).toLocaleString()} / #${Number(chainSnapshot.bestBlockHeight).toLocaleString()}${
+                  chainSnapshot.indexedAgentsCount
+                    ? ` · ${chainSnapshot.indexedAgentsCount.toLocaleString()} Agents`
+                    : ""
+                }`
               : "Connecting..."}
           </span>
         </div>
         <div className="telemetry-cell">
-          <span className="telemetry-label">On-Chain Contracts</span>
+          <span className="telemetry-label">On-Chain Testnet Contracts</span>
           <span className="telemetry-value">
-            {chainSnapshot
-              ? `CIS-8004 <${chainSnapshot.cis8004Contract.index},${chainSnapshot.cis8004Contract.subindex}> · CIS-8 <${chainSnapshot.cis8Contract.index},${chainSnapshot.cis8Contract.subindex}>`
-              : "CIS-8004 <12802,0> · CIS-8 <12801,0>"}
+            <a
+              href={CCDEXPLORER_CIS8004_URL}
+              target="_blank"
+              rel="noreferrer"
+              style={{ color: "var(--accent)", textDecoration: "none" }}
+            >
+              CIS-8004 &lt;12802,0&gt;
+            </a>{" "}
+            ·{" "}
+            <a
+              href={CCDEXPLORER_CIS8_URL}
+              target="_blank"
+              rel="noreferrer"
+              style={{ color: "var(--teal)", textDecoration: "none" }}
+            >
+              CIS-8 &lt;12801,0&gt;
+            </a>
           </span>
         </div>
         <div className="telemetry-cell">
           <span className="telemetry-label">Compliance &amp; Security</span>
           <span className="telemetry-value">
             {blockedCount}/6 Guards Verified · {auditRecords.length} Art. 12 Seals
+            {chainIntegrity ? (chainIntegrity.valid ? " (Chain OK)" : " (Tampered)") : ""}
           </span>
         </div>
       </section>
@@ -349,7 +444,10 @@ export function App() {
       {tab === "ledger" && (
         <Article12LedgerPanel
           records={auditRecords}
+          chainIntegrity={chainIntegrity}
+          verifyingChain={verifyingChain}
           onRefresh={refreshAuditLedger}
+          onVerifyChain={handleVerifyAuditChain}
           onDownloadBundle={handleDownloadBundle}
         />
       )}

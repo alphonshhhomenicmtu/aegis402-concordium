@@ -1453,7 +1453,7 @@ export async function createMatchedTrustedAgentScenario(chain: ExternalChainKind
 }
 
 /**
- * Executes one of the 5 named adversarial exploit attempts against an Aegis402FirewallEngine.
+ * Executes one of the 6 named adversarial exploit attempts against an Aegis402FirewallEngine.
  */
 export async function executeBreakerScenario(
   engine: Aegis402FirewallEngine,

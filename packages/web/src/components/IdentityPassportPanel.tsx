@@ -1,10 +1,16 @@
 import type { BadgeVerificationReport } from "@aegis402/core";
-import { CheckCircle2, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
+import { CheckCircle2, ExternalLink, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
+import {
+  CCDEXPLORER_CIS8_URL,
+  CCDEXPLORER_CIS8004_URL,
+  DEFAULT_LIVE_TESTNET_BADGE,
+  FAIL_CLOSED_SAMPLE_BADGE,
+} from "../demoFallback";
 
 interface Props {
   tokenAddress: string;
   onTokenAddressChange: (val: string) => void;
-  onInspect: () => void;
+  onInspect: (overrideToken?: string) => void;
   loading: boolean;
   report: BadgeVerificationReport | null;
   error: string | null;
@@ -34,26 +40,70 @@ export function IdentityPassportPanel({
         {report && (
           <span className={`pill ${report.badgeValid ? "pill-live" : "pill-deny"}`}>
             {report.badgeValid ? <ShieldCheck size={13} /> : <ShieldAlert size={13} />}
-            {report.badgeValid ? `Valid (${report.sourceMode})` : "Verification Failed"}
+            {report.badgeValid
+              ? `Valid (${report.sourceMode})`
+              : `Fail-Closed (${report.sourceMode})`}
           </span>
         )}
       </div>
 
       <p className="card-desc">
-        Verifies live Concordium Testnet CIS-8004 <code>&lt;12802,0&gt;</code> &amp; CIS-8{" "}
-        <code>&lt;12801,0&gt;</code> bindings, fetches the ERC-8004 / A2A Agent Card, and validates
-        SHA-256 integrity against on-chain <code>metadata_hash</code>.
+        Queries live Concordium Testnet{" "}
+        <a
+          href={CCDEXPLORER_CIS8004_URL}
+          target="_blank"
+          rel="noreferrer"
+          style={{ color: "var(--accent)", textDecoration: "none" }}
+        >
+          CIS-8004 <code>&lt;12802,0&gt;</code> <ExternalLink size={11} style={{ verticalAlign: "middle" }} />
+        </a>{" "}
+        &amp;{" "}
+        <a
+          href={CCDEXPLORER_CIS8_URL}
+          target="_blank"
+          rel="noreferrer"
+          style={{ color: "var(--teal)", textDecoration: "none" }}
+        >
+          CIS-8 <code>&lt;12801,0&gt;</code> <ExternalLink size={11} style={{ verticalAlign: "middle" }} />
+        </a>{" "}
+        directly via hosted MCP, fetches the off-chain A2A Agent Card, and verifies SHA-256
+        integrity against on-chain <code>metadata_hash</code>.
       </p>
 
-      <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+      <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
         <input
           className="input-box"
           value={tokenAddress}
           onChange={(e) => onTokenAddressChange(e.target.value)}
-          placeholder="CIS-2 token address (e.g. JyP9YMpZiLonUUpnUG9Xc)"
+          placeholder={`CIS-2 token address (e.g. ${DEFAULT_LIVE_TESTNET_BADGE})`}
         />
-        <button className="btn" onClick={onInspect} disabled={loading}>
+        <button className="btn" onClick={() => onInspect()} disabled={loading}>
           {loading ? "Checking..." : "Verify on Testnet"}
+        </button>
+      </div>
+
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
+        <button
+          className="btn btn-secondary"
+          style={{ fontSize: 11, padding: "5px 10px" }}
+          disabled={loading}
+          onClick={() => {
+            onTokenAddressChange(DEFAULT_LIVE_TESTNET_BADGE);
+            onInspect(DEFAULT_LIVE_TESTNET_BADGE);
+          }}
+        >
+          Live Valid Sample (#2042 · CIS-8 Bound)
+        </button>
+        <button
+          className="btn btn-secondary"
+          style={{ fontSize: 11, padding: "5px 10px" }}
+          disabled={loading}
+          onClick={() => {
+            onTokenAddressChange(FAIL_CLOSED_SAMPLE_BADGE);
+            onInspect(FAIL_CLOSED_SAMPLE_BADGE);
+          }}
+        >
+          Live Fail-Closed Sample (#1517 · Card 404)
         </button>
       </div>
 
@@ -76,6 +126,23 @@ export function IdentityPassportPanel({
               );
             })}
           </div>
+
+          {report.issues.length > 0 && (
+            <div
+              style={{
+                marginBottom: 12,
+                padding: "8px 10px",
+                borderRadius: 8,
+                border: "1px solid rgba(239, 68, 68, 0.35)",
+                background: "rgba(239, 68, 68, 0.08)",
+                fontSize: 12,
+                color: "#fecaca",
+              }}
+            >
+              <strong>Fail-Closed Diagnostics:</strong>{" "}
+              {report.issues.map((i) => `${i.field}: ${i.message}`).join(" | ")}
+            </div>
+          )}
 
           <div className="kv-list">
             <div className="kv-row">
@@ -116,6 +183,10 @@ export function IdentityPassportPanel({
               </span>
             </div>
           </div>
+          <p style={{ margin: "10px 0 0", fontSize: 11, color: "var(--muted)" }}>
+            Note: Public Concordium Testnet registry samples are queried read-only (not owned by
+            Aegis402). Paste any Testnet CIS-2 badge address above to inspect it live.
+          </p>
         </>
       )}
     </section>

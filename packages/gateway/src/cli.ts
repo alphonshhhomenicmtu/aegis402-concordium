@@ -1,6 +1,9 @@
 #!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
 import {
   Aegis402FirewallEngine,
+  ARTICLE12_GENESIS_HASH,
   buildLocalCis8CanonicalBytesHex,
   ConcordiumChainClient,
   ConcordiumRegistryClient,
@@ -9,9 +12,12 @@ import {
   createMatchedTrustedAgentScenario,
   createEvmAgentIdentity,
   createSolanaAgentIdentity,
+  DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE,
   signCis8WithEvmKey,
   signCis8WithSolanaKey,
+  verifyArticle12Chain,
   verifyCis8ProofLocally,
+  type Article12AuditRecord,
   type ConcordiumNetworkId,
 } from "@aegis402/core";
 
@@ -30,13 +36,14 @@ async function main() {
         "  sign-dual-demo <concordiumAccount>      Generate & locally verify EVM secp256k1 + Solana Ed25519 CIS-8 proofs",
         "  sign-intent-demo [evm|solana]           Sign a per-request AEGIS402_INTENT v1, settle once, then show the replay is rejected",
         "  breaker-selfcheck                       Verify Aegis402 firewall blocks all 6 adversarial attacks",
+        "  verify-audit-bundle <file.json|.jsonl>  Independently verify an exported EU AI Act Art. 12 SHA-256 hash chain",
       ].join("\n"),
     );
     return;
   }
 
   if (cmd === "check-badge") {
-    const tokenAddress = args[0] ?? "JyP9YMpZiLonUUpnUG9Xc";
+    const tokenAddress = args[0] ?? DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE;
     const net = (args[1] ?? network) as ConcordiumNetworkId;
     const client = new ConcordiumRegistryClient({ defaultNetwork: net });
     const report = await client.verifyAgentBadge({ tokenAddress, network: net });
@@ -221,6 +228,58 @@ async function main() {
       results.push(await executeBreakerScenario(engine, id));
     }
     console.log(JSON.stringify(results, null, 2));
+    return;
+  }
+
+  if (cmd === "verify-audit-bundle") {
+    const filePath = args[0];
+    if (!filePath) {
+      throw new Error("Usage: aegis402-cli verify-audit-bundle <bundle.json|ledger.jsonl>");
+    }
+    const resolved = path.resolve(filePath);
+    const raw = fs.readFileSync(resolved, "utf8").trim();
+    let records: Article12AuditRecord[];
+    let expectedGenesis = ARTICLE12_GENESIS_HASH;
+    if (resolved.endsWith(".jsonl")) {
+      records = raw
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Article12AuditRecord);
+    } else {
+      const parsed = JSON.parse(raw) as
+        | Article12AuditRecord[]
+        | { records?: Article12AuditRecord[]; genesisHash?: string };
+      if (Array.isArray(parsed)) {
+        records = parsed;
+      } else if (Array.isArray(parsed.records)) {
+        records = parsed.records;
+        if (typeof parsed.genesisHash === "string" && /^[0-9a-f]{64}$/.test(parsed.genesisHash)) {
+          expectedGenesis = parsed.genesisHash;
+        }
+      } else {
+        throw new Error("Input JSON must be an exported Article 12 bundle ({ records: [...] }) or record array.");
+      }
+    }
+    const startSeq = records[0]?.seq ?? 1;
+    const verification = verifyArticle12Chain(records, {
+      expectedStartSeq: startSeq,
+      expectedGenesisPrevHash: expectedGenesis,
+    });
+    console.log(
+      JSON.stringify(
+        {
+          file: resolved,
+          recordCount: records.length,
+          verification,
+        },
+        null,
+        2,
+      ),
+    );
+    if (!verification.valid) {
+      process.exit(1);
+    }
     return;
   }
 

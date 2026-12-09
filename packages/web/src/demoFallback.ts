@@ -1,5 +1,7 @@
 import type {
   Article12AuditRecord,
+  Article12ChainVerificationResult,
+  BadgeCheckIssue,
   BadgeVerificationReport,
   BreakerAttackId,
   BreakerScenarioResult,
@@ -11,16 +13,29 @@ export interface ChainSnapshot {
   bestBlockHeight: string;
   lastFinalizedBlockHeight: string;
   genesisBlockHash: string;
+  indexedAgentsCount?: number;
+  liveFromTestnet?: boolean;
   cis8004Contract: { index: number; subindex: number; name: string; supportsCis8004: boolean };
   cis8Contract: { index: number; subindex: number; name: string };
 }
 
-const DEFAULT_BADGE = "JyP9YMpZiLonUUpnUG9Xc";
-const OWNER_ACCOUNT = "3f6d3H8J2v9kPqR7nL4xW8mN2cT5yB1zK9pQ4sV7wX2eR8tY6u";
+export const DEFAULT_LIVE_TESTNET_BADGE = "JyP9Yc4Kb442egVza5atw";
+export const FAIL_CLOSED_SAMPLE_BADGE = "JyP9YMpZiLonUUpnUG9Xc";
+export const CONCORDIUM_TESTNET_CAIP2 = "ccd:4221332d34e1694168c2a0c0b3fd0f27";
+export const CCDEXPLORER_CIS8004_URL = "https://ccdexplorer.io/testnet/contract/12802/0";
+export const CCDEXPLORER_CIS8_URL = "https://ccdexplorer.io/testnet/contract/12801/0";
+export const HOSTED_AGENT_CARD_URL =
+  "https://alphonshhhomenicmtu.github.io/aegis402-concordium/.well-known/agent-card.json";
+
+const HOSTED_INDEXER_STATUS_URL = "https://agent-registry-indexer.concordium.com/status";
+const HOSTED_MCP_URL = "https://agent-registry-mcp.concordium.com/mcp";
+const HOSTED_REST_BASE_URL = "https://agent-registry-mcp.concordium.com";
+
+const OWNER_ACCOUNT = "3SQn8dD43i4PtyJe9Chz4VStWxRc8CH6b2LBqpUhdhz49Nuy11";
 const SPONSOR_ACCOUNT = "4m9P2kL8vR3nQ7xW5cT1yB6zK4pS9vX2eR5tY8uN3jH7gF1dC";
 const PAYER_ACCOUNT = "3a7K9mP2vR5nQ8xW1cT4yB7zK2pS6vX9eR3tY5uN8jH4gF2dB";
 const PAY_TO_ACCOUNT = "4x2R8mP5vK9nQ3xW7cT2yB4zK8pS1vX6eR9tY2uN5jH7gF4dA";
-const CARD_SHA256 = "8f4e2c9a1b7d6035e8a4f2c19d7b3e5a6c8f0123456789abcdef0123456789ab";
+const CARD_SHA256 = "8a614555982768abb3b8ba184c35b0bd46237a2a50837fefd61a00945f23bba3";
 
 const EVM_PUBKEY_HEX =
   "04a8c3f192d4e7b60519c8e3a2d4f7b90123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -50,10 +65,7 @@ function stableSortValue(value: unknown): unknown {
 export function isStaticDemoMode(): boolean {
   if (typeof window === "undefined") return false;
   const env = (import.meta as { env?: Record<string, string> }).env;
-  return (
-    window.location.hostname.endsWith("github.io") ||
-    env?.VITE_STATIC_DEMO === "true"
-  );
+  return window.location.hostname.endsWith("github.io") || env?.VITE_STATIC_DEMO === "true";
 }
 
 async function sha256Hex(input: string): Promise<string> {
@@ -80,37 +92,251 @@ function nextId(prefix: string): string {
 export function getStaticChainSnapshot(): ChainSnapshot {
   return {
     network: "testnet",
-    grpcEndpoint: "grpc.testnet.concordium.com:20000 (client demo)",
-    bestBlockHeight: "24,812,490",
-    lastFinalizedBlockHeight: "24,812,487",
+    grpcEndpoint: "grpc.testnet.concordium.com:20000 (offline fallback)",
+    bestBlockHeight: "51859202",
+    lastFinalizedBlockHeight: "51859202",
     genesisBlockHash: "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+    liveFromTestnet: false,
     cis8004Contract: {
       index: 12802,
       subindex: 0,
-      name: "cis8004_agent_registry",
+      name: "init_CIS-8004",
       supportsCis8004: true,
     },
     cis8Contract: {
       index: 12801,
       subindex: 0,
-      name: "cis8_external_key_binding",
+      name: "init_CIS-8",
     },
   };
 }
 
+/**
+ * Fetches live Concordium Testnet block height and CIS-8004 indexed agent count directly
+ * from Concordium's CORS-enabled hosted indexer (`agent-registry-indexer.concordium.com/status`).
+ */
+export async function fetchLiveTestnetChainSnapshot(): Promise<ChainSnapshot> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6_000);
+  try {
+    const res = await fetch(HOSTED_INDEXER_STATUS_URL, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload = (await res.json()) as {
+      networks?: {
+        testnet?: {
+          sync_height?: number;
+          chain_height?: number;
+          chain_block_hash?: string;
+          agents?: number;
+        };
+      };
+    };
+    const tn = payload.networks?.testnet;
+    if (!tn || typeof tn.chain_height !== "number") {
+      throw new Error("Missing testnet status payload");
+    }
+    return {
+      network: "testnet",
+      grpcEndpoint: "agent-registry-indexer.concordium.com (live Testnet)",
+      bestBlockHeight: String(tn.chain_height),
+      lastFinalizedBlockHeight: String(tn.sync_height ?? tn.chain_height),
+      genesisBlockHash: "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+      indexedAgentsCount: typeof tn.agents === "number" ? tn.agents : undefined,
+      liveFromTestnet: true,
+      cis8004Contract: {
+        index: 12802,
+        subindex: 0,
+        name: "init_CIS-8004",
+        supportsCis8004: true,
+      },
+      cis8Contract: {
+        index: 12801,
+        subindex: 0,
+        name: "init_CIS-8",
+      },
+    };
+  } catch {
+    return getStaticChainSnapshot();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface HostedCheckBadgeRestResponse {
+  token_id?: number | string;
+  token_address?: string;
+  agent_uri?: string | null;
+  card_sha256?: string | null;
+  badge_valid?: boolean;
+  on_chain?: {
+    owner_account?: string;
+    status?: string;
+    agent_uri?: string | null;
+    metadata_hash_hex?: string | null;
+  };
+  checks?: {
+    on_chain_agent_found?: boolean;
+    status_active?: boolean;
+    has_agent_uri?: boolean;
+    card_fetched?: boolean;
+    hash_matches_on_chain?: boolean;
+    badge_present?: boolean;
+    badge_well_formed?: boolean;
+  };
+  issues?: Array<{
+    severity?: string;
+    field?: string;
+    message?: string;
+    expected?: string;
+    actual?: string;
+  }>;
+}
+
+interface HostedMcpAgentRecord {
+  token_address?: string;
+  token_id?: string;
+  owner_account?: string;
+  agent_wallet?: string | null;
+  agent_uri?: string | null;
+  metadata_hash_hex?: string | null;
+  status?: string;
+  external_reference?: {
+    kind?: string;
+    contract_address?: { index: number; subindex: number };
+    key?: { namespace: string; key_type: string; public_key_hex: string };
+  } | null;
+}
+
+/**
+ * Queries Concordium's official CORS-enabled hosted Testnet REST & MCP endpoints directly
+ * from the browser to verify any live CIS-8004 `<12802,0>` badge + CIS-8 `<12801,0>` binding.
+ */
+export async function verifyBadgeLiveFromBrowser(
+  tokenAddress: string,
+): Promise<BadgeVerificationReport> {
+  const trimmed = tokenAddress.trim() || DEFAULT_LIVE_TESTNET_BADGE;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const [restRes, mcpRes] = await Promise.all([
+      fetch(
+        `${HOSTED_REST_BASE_URL}/v1/check-badge/${encodeURIComponent(trimmed)}?network=testnet`,
+        { signal: controller.signal },
+      ),
+      fetch(HOSTED_MCP_URL, {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "agent_by_token_address",
+            arguments: { token_address: trimmed, network: "testnet" },
+          },
+        }),
+      }),
+    ]);
+
+    let restData: HostedCheckBadgeRestResponse | null = null;
+    if (restRes.ok) {
+      restData = (await restRes.json()) as HostedCheckBadgeRestResponse;
+    }
+
+    let rawMcp: HostedMcpAgentRecord | null = null;
+    if (mcpRes.ok) {
+      const mcpJson = (await mcpRes.json()) as {
+        result?: { isError?: boolean; content?: Array<{ text?: string }> };
+      };
+      const text = mcpJson.result?.content?.[0]?.text;
+      if (text && !mcpJson.result?.isError) {
+        try {
+          rawMcp = JSON.parse(text) as HostedMcpAgentRecord;
+        } catch {
+          rawMcp = null;
+        }
+      }
+    }
+
+    if (!restData && !rawMcp) {
+      throw new Error("Hosted Concordium Testnet registry returned empty data");
+    }
+
+    const checks = {
+      onChainAgentFound: Boolean(restData?.checks?.on_chain_agent_found ?? rawMcp),
+      statusActive: Boolean(
+        restData?.checks?.status_active ?? (rawMcp?.status === "Active"),
+      ),
+      hasAgentUri: Boolean(
+        restData?.checks?.has_agent_uri ?? (rawMcp?.agent_uri && rawMcp.agent_uri.length > 0),
+      ),
+      cardFetched: Boolean(restData?.checks?.card_fetched),
+      hashMatchesOnChain: Boolean(restData?.checks?.hash_matches_on_chain),
+      badgePresent: Boolean(restData?.checks?.badge_present),
+      badgeWellFormed: Boolean(restData?.checks?.badge_well_formed),
+    };
+
+    const issues: BadgeCheckIssue[] = (restData?.issues ?? []).map((iss) => ({
+      severity: iss.severity === "warning" ? "warning" : "error",
+      field: iss.field ?? "badge",
+      message: iss.message ?? "Badge check reported an issue",
+      ...(iss.expected !== undefined ? { expected: String(iss.expected) } : {}),
+      ...(iss.actual !== undefined ? { actual: String(iss.actual) } : {}),
+    }));
+
+    const extRef =
+      rawMcp?.external_reference?.kind === "Cis8" && rawMcp.external_reference.key
+        ? {
+            kind: "Cis8" as const,
+            contractAddress: rawMcp.external_reference.contract_address,
+            key: rawMcp.external_reference.key,
+          }
+        : null;
+
+    return {
+      network: "testnet",
+      tokenAddress: rawMcp?.token_address ?? restData?.token_address ?? trimmed,
+      tokenId:
+        rawMcp?.token_id ??
+        (restData?.token_id !== undefined ? String(restData.token_id) : undefined),
+      ownerAccount: rawMcp?.owner_account ?? restData?.on_chain?.owner_account,
+      agentWallet: rawMcp?.agent_wallet ?? null,
+      agentUri: rawMcp?.agent_uri ?? restData?.on_chain?.agent_uri ?? restData?.agent_uri ?? null,
+      onChainHashHex:
+        rawMcp?.metadata_hash_hex ?? restData?.on_chain?.metadata_hash_hex ?? null,
+      fetchedCardSha256Hex: restData?.card_sha256 ?? null,
+      status: rawMcp?.status ?? restData?.on_chain?.status ?? (checks.onChainAgentFound ? "Active" : "NotFound"),
+      badgeValid: Boolean(restData?.badge_valid),
+      externalReference: extRef,
+      checks,
+      issues,
+      sourceMode: "live-concordium-mcp",
+      checkedAtUtc: new Date().toISOString(),
+    };
+  } catch {
+    return verifyBadgeStatic(trimmed);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function verifyBadgeStatic(tokenAddress: string): BadgeVerificationReport {
-  const trimmed = tokenAddress.trim() || DEFAULT_BADGE;
-  const isKnownValid = trimmed === DEFAULT_BADGE;
+  const trimmed = tokenAddress.trim() || DEFAULT_LIVE_TESTNET_BADGE;
+  const isKnownValid = trimmed === DEFAULT_LIVE_TESTNET_BADGE;
   const now = new Date().toISOString();
 
   if (isKnownValid) {
     return {
       network: "testnet",
       tokenAddress: trimmed,
-      tokenId: "01",
+      tokenId: "2042",
       ownerAccount: OWNER_ACCOUNT,
-      agentWallet: PAY_TO_ACCOUNT,
-      agentUri: "https://aegis402.concordium.dev/.well-known/agent-card.json",
+      agentWallet: OWNER_ACCOUNT,
+      agentUri: HOSTED_AGENT_CARD_URL,
       onChainHashHex: CARD_SHA256,
       fetchedCardSha256Hex: CARD_SHA256,
       status: "Active",
@@ -119,7 +345,7 @@ export function verifyBadgeStatic(tokenAddress: string): BadgeVerificationReport
         kind: "Cis8",
         contractAddress: { index: 12801, subindex: 0 },
         key: {
-          namespace: "eip155:1",
+          namespace: "eip155:84532",
           key_type: "secp256k1-uncompressed",
           public_key_hex: EVM_PUBKEY_HEX,
         },
@@ -142,7 +368,7 @@ export function verifyBadgeStatic(tokenAddress: string): BadgeVerificationReport
   return {
     network: "testnet",
     tokenAddress: trimmed,
-    tokenId: "00",
+    tokenId: "0",
     ownerAccount: undefined,
     agentWallet: null,
     agentUri: null,
@@ -164,7 +390,7 @@ export function verifyBadgeStatic(tokenAddress: string): BadgeVerificationReport
       {
         severity: "error",
         field: "tokenAddress",
-        message: `Badge '${trimmed}' not found in static demo fixture. Try default Testnet badge ${DEFAULT_BADGE}.`,
+        message: `Offline fallback: badge '${trimmed}' not found locally. Try default Testnet badge ${DEFAULT_LIVE_TESTNET_BADGE}.`,
       },
     ],
     sourceMode: "custom-fixture",
@@ -180,7 +406,7 @@ async function appendAuditRecord(
 ): Promise<Article12AuditRecord> {
   const seq = auditSeq++;
   const prevHash = auditHeadHash;
-  const recordId = nextId("art12");
+  const recordId = nextId("aegis12");
   const timestampUtc = new Date().toISOString();
   const base = {
     seq,
@@ -198,12 +424,73 @@ async function appendAuditRecord(
   return full;
 }
 
+/**
+ * Cryptographically verifies the entire browser-side EU AI Act Article 12 hash chain
+ * using Web Crypto SHA-256 (matching `verifyArticle12Chain` in `@aegis402/core`).
+ */
+export async function verifyStaticAuditChain(): Promise<Article12ChainVerificationResult> {
+  const chronological = [...staticLedger].reverse();
+  if (chronological.length === 0) {
+    return {
+      valid: true,
+      checkedCount: 0,
+      genesisHash: GENESIS_PREV_HASH,
+      headHash: GENESIS_PREV_HASH,
+      firstSeq: null,
+      lastSeq: null,
+    };
+  }
+  let expectedSeq = 1;
+  let expectedPrevHash = GENESIS_PREV_HASH;
+  for (let i = 0; i < chronological.length; i += 1) {
+    const rec = chronological[i]!;
+    if (rec.seq !== expectedSeq || rec.prevHash !== expectedPrevHash) {
+      return {
+        valid: false,
+        checkedCount: i,
+        genesisHash: GENESIS_PREV_HASH,
+        headHash: expectedPrevHash,
+        firstSeq: chronological[0]!.seq,
+        lastSeq: i > 0 ? chronological[i - 1]!.seq : null,
+        brokenAtIndex: i,
+        brokenAtSeq: rec.seq,
+        reason: `Chain link mismatch at seq=${rec.seq}`,
+      };
+    }
+    const { recordSha256Hex, ...rest } = rec;
+    const recomputed = await sha256Hex(JSON.stringify(stableSortValue(rest)));
+    if (recomputed !== recordSha256Hex) {
+      return {
+        valid: false,
+        checkedCount: i,
+        genesisHash: GENESIS_PREV_HASH,
+        headHash: expectedPrevHash,
+        firstSeq: chronological[0]!.seq,
+        lastSeq: i > 0 ? chronological[i - 1]!.seq : null,
+        brokenAtIndex: i,
+        brokenAtSeq: rec.seq,
+        reason: `SHA-256 digest mismatch at seq=${rec.seq}`,
+      };
+    }
+    expectedPrevHash = rec.recordSha256Hex;
+    expectedSeq += 1;
+  }
+  return {
+    valid: true,
+    checkedCount: chronological.length,
+    genesisHash: GENESIS_PREV_HASH,
+    headHash: expectedPrevHash,
+    firstSeq: chronological[0]!.seq,
+    lastSeq: chronological[chronological.length - 1]!.seq,
+  };
+}
+
 export async function runSponsoredFlowStatic(params: {
   tokenAddress: string;
   chain: "evm" | "solana";
   minAge: number;
 }) {
-  const badge = params.tokenAddress.trim() || DEFAULT_BADGE;
+  const badge = params.tokenAddress.trim() || DEFAULT_LIVE_TESTNET_BADGE;
   const challengeId = nextId("zkp");
   const proofDigestHex = await sha256Hex(`${badge}:${params.chain}:${params.minAge}:${challengeId}`);
   const txHash = await sha256Hex(`x402-sponsored:${challengeId}:${params.chain}`);
@@ -211,23 +498,23 @@ export async function runSponsoredFlowStatic(params: {
   const intentSummary = `Cross-chain ${params.chain.toUpperCase()} agent x402 API request (minAge=${params.minAge})`;
   const intentNonce = (await sha256Hex(`nonce:${challengeId}`)).slice(0, 32);
 
+  // Honest simulated receipt: no fake CCDExplorer transaction URL is fabricated for offline runs.
   const payment = {
     settled: true,
     mode: "facilitator-verified-simulated" as const,
-    network: "concordium:testnet",
+    network: CONCORDIUM_TESTNET_CAIP2,
     asset: "CCD",
-    amountAtomic: "10000",
+    amountAtomic: "100000",
     payerAccount: PAYER_ACCOUNT,
     payToAccount: PAY_TO_ACCOUNT,
     feeSponsorAccount: SPONSOR_ACCOUNT,
     transactionHash: txHash,
-    explorerUrl: `https://testnet.ccdexplorer.io/transactions/${txHash}`,
     settledAtUtc,
   };
 
   const auditRecord = await appendAuditRecord({
     decision: "ALLOW",
-    reasonCode: "ALLOW_SETTLED",
+    reasonCode: "VERIFIED_TRUSTED_SETTLEMENT",
     network: "testnet",
     resourcePath: "/api/protected/alpha-signal",
     actionIntent: {
@@ -238,7 +525,6 @@ export async function runSponsoredFlowStatic(params: {
           : "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
       intentSummary,
       intentSummarySha256Hex: await sha256Hex(intentSummary),
-      // Static offline demo: no real key signs here, so no signature hex is shown.
       requestIntent: {
         status: "VERIFIED",
         reasonCode: "INTENT_VERIFIED_STATIC_DEMO",
@@ -252,7 +538,7 @@ export async function runSponsoredFlowStatic(params: {
     },
     identityAnchor: {
       tokenAddress: badge,
-      tokenId: "01",
+      tokenId: "2042",
       ownerAccount: OWNER_ACCOUNT,
       badgeValid: true,
       cis8Namespace: params.chain === "evm" ? "eip155:1" : "solana:mainnet",
@@ -271,17 +557,20 @@ export async function runSponsoredFlowStatic(params: {
   return {
     ok: true,
     httpStatus: 200,
-    reasonCode: "ALLOW_SETTLED",
-    detail: `Client-side verified: CIS-8004 <12802,0> + CIS-8 ${params.chain.toUpperCase()} key + ZKP(minAge>=${params.minAge}) + 9-rule @x402/concordium sponsored settlement`,
+    reasonCode: "VERIFIED_TRUSTED_SETTLEMENT",
+    detail: `Client sandbox verified: CIS-8004 <12802,0> + CIS-8 ${params.chain.toUpperCase()} key + ZKP(minAge>=${params.minAge}) + 9-rule @x402/concordium sponsored flow (facilitator-verified-simulated; not broadcast)`,
     payment,
     data: {
-      signal: "SOL/USDC Perp Funding Arbitrage +14.2% APY",
-      confidence: 0.94,
+      signal: "ALPHA-CONCORDIUM-RISK-OK",
+      protectedAsset: "EVM/Solana Multi-Venue Execution Signal",
       zkpPolicySatisfied: `IdStatementBuilder(minAge=${params.minAge})`,
+      settlementAsset: "CCD",
       clientDemoMode: true,
     },
     auditRecordId: auditRecord.recordId,
     requestIntent: auditRecord.actionIntent.requestIntent,
+    zkpAttestation: "simulated-fixture",
+    settlementMode: payment.mode,
   };
 }
 
@@ -301,37 +590,37 @@ const BREAKER_SPECS: Record<
   "rogue-unbound-key": {
     title: "Rogue Unbound EVM/Solana Key",
     httpStatus: 403,
-    reasonCode: "CIS8_UNBOUND_KEY",
+    reasonCode: "UNVERIFIED_EXTERNAL_KEY",
     detail: "Rejected: secp256k1 signature valid, but pubkey is not bound in CIS-8 <12801,0>.",
     chain: "evm",
     badgeValid: false,
-    zkpValid: true,
-    zkpReason: "SKIPPED_GATE_1",
+    zkpValid: false,
+    zkpReason: "SKIPPED",
   },
   "tampered-agent-card": {
     title: "Tampered Agent Card JSON",
     httpStatus: 403,
-    reasonCode: "AGENT_CARD_HASH_MISMATCH",
+    reasonCode: "CARD_HASH_MISMATCH",
     detail: "Rejected: fetched Agent Card SHA-256 diverges from on-chain CIS-8004 metadata_hash.",
     chain: "evm",
     badgeValid: false,
-    zkpValid: true,
-    zkpReason: "SKIPPED_GATE_1",
+    zkpValid: false,
+    zkpReason: "SKIPPED",
   },
   "revoked-agent-badge": {
     title: "Revoked CIS-8004 Agent Badge",
     httpStatus: 403,
-    reasonCode: "CIS8004_BADGE_REVOKED",
+    reasonCode: "BADGE_REVOKED",
     detail: "Rejected: CIS-8004 <12802,0> reports status=Revoked with cleared CIS-8 bindings.",
     chain: "solana",
     badgeValid: false,
-    zkpValid: true,
-    zkpReason: "SKIPPED_GATE_1",
+    zkpValid: false,
+    zkpReason: "SKIPPED",
   },
   "invalid-zkp-challenge": {
     title: "Underage / Replayed ZKP Challenge",
     httpStatus: 403,
-    reasonCode: "ZKP_MIN_AGE_NOT_MET",
+    reasonCode: "MIN_AGE_NOT_MET",
     detail: "Rejected: Verify & Access IdStatementBuilder(minAge=18) proof failed or challenge replayed.",
     chain: "evm",
     badgeValid: true,
@@ -341,8 +630,8 @@ const BREAKER_SPECS: Record<
   "expired-overamount-x402": {
     title: "Expired / Tampered x402 Sponsored Payload",
     httpStatus: 402,
-    reasonCode: "X402_RULE6_EXPIRED_OR_AMOUNT_MISMATCH",
-    detail: "Rejected: ExactConcordiumScheme 9-rule facilitator failed Rule 5/6 (expired nonce or under-amount).",
+    reasonCode: "transaction_expired",
+    detail: "Rejected: ExactConcordiumScheme 9-rule facilitator failed Rule 7 (expired payload > 120s window).",
     chain: "solana",
     badgeValid: true,
     zkpValid: true,
@@ -383,8 +672,8 @@ export async function runBreakerAttackStatic(attackId: BreakerAttackId): Promise
           : { status: "NOT_EVALUATED", reasonCode: "SKIPPED", intentSummarySigned: false },
     },
     identityAnchor: {
-      tokenAddress: DEFAULT_BADGE,
-      tokenId: "01",
+      tokenAddress: DEFAULT_LIVE_TESTNET_BADGE,
+      tokenId: "2042",
       ownerAccount: OWNER_ACCOUNT,
       badgeValid: spec.badgeValid,
       cis8Namespace: spec.chain === "evm" ? "eip155:1" : "solana:mainnet",
@@ -416,24 +705,20 @@ export function getStaticAuditRecords(): Article12AuditRecord[] {
   return [...staticLedger];
 }
 
-export function exportStaticAuditBundle(): void {
+export async function exportStaticAuditBundle(): Promise<void> {
   const chronological = [...staticLedger].reverse();
+  const chainIntegrity = await verifyStaticAuditChain();
   const payload = {
     schema: "aegis402-eu-ai-act-art12-bundle/v1",
+    regulatoryBasis: "Regulation (EU) 2024/1689 Art. 12",
     exportedAtUtc: new Date().toISOString(),
     mode: "client-static-demo",
     genesisHash: GENESIS_PREV_HASH,
     headHash: auditHeadHash,
-    chainIntegrity: {
-      valid: true,
-      checkedCount: chronological.length,
-      genesisHash: GENESIS_PREV_HASH,
-      headHash: auditHeadHash,
-      firstSeq: chronological[0]?.seq ?? null,
-      lastSeq: chronological[chronological.length - 1]?.seq ?? null,
-    },
-    recordCount: chronological.length,
+    chainIntegrity,
     totalRecords: chronological.length,
+    allowCount: chronological.filter((r) => r.decision === "ALLOW").length,
+    denyCount: chronological.filter((r) => r.decision === "DENY").length,
     records: chronological,
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });

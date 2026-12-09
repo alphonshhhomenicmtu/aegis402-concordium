@@ -2,14 +2,17 @@ import crypto from "node:crypto";
 import express from "express";
 import {
   Aegis402FirewallEngine,
+  ARTICLE12_FIELD_MAPPING,
   buildArticle12AuditRecord,
   buildLocalCis8CanonicalBytesHex,
   buildSponsoredCcdPaymentPayload,
   CONCORDIUM_BADGE_EXTENSION_URI,
   CONCORDIUM_NETWORKS,
+  CONCORDIUM_TESTNET_EXPLORER_CONTRACTS,
   ConcordiumChainClient,
   ConcordiumRegistryClient,
   createMatchedTrustedAgentScenario,
+  DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE,
   executeBreakerScenario,
   parsePaymentSignatureHeader,
   signCis8WithEvmKey,
@@ -64,6 +67,7 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/health", (_req, res) => {
+    const chainIntegrity = engine.auditLedger.verifyChain();
     res.json({
       ok: true,
       service: "aegis402-gateway",
@@ -72,7 +76,10 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
       settlementMode: engine.settlementMode,
       cis8004: CONCORDIUM_NETWORKS[engine.network].cis8004Contract,
       cis8: CONCORDIUM_NETWORKS[engine.network].cis8Contract,
+      explorerContracts: CONCORDIUM_TESTNET_EXPLORER_CONTRACTS,
       feePayer: engine.feePayerAddress,
+      auditChainValid: chainIntegrity.valid,
+      auditRecordCount: engine.auditLedger.size,
     });
   });
 
@@ -105,7 +112,7 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
             description: "Verified by Concordium badge extension",
             required: false,
             params: {
-              tokenAddress: `${cfg.caip2}/cis-2:JyP9YMpZiLonUUpnUG9Xc`,
+              tokenAddress: `${cfg.caip2}/cis-2:${DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE}`,
               contracts: {
                 cis8004: `${cfg.caip2}:${cfg.cis8004Contract.index}.${cfg.cis8004Contract.subindex}`,
                 cis8: `${cfg.caip2}:${cfg.cis8Contract.index}.${cfg.cis8Contract.subindex}`,
@@ -481,6 +488,17 @@ export function createAegisGatewayApp(deps: GatewayAppDeps = {}) {
     res.json({
       records: engine.auditLedger.list(100),
       chainIntegrity: engine.auditLedger.verifyChain(),
+    });
+  });
+
+  app.get("/api/audit/verify", (_req, res) => {
+    const chainIntegrity = engine.auditLedger.verifyChain();
+    res.status(chainIntegrity.valid ? 200 : 409).json({
+      ok: chainIntegrity.valid,
+      totalRecords: engine.auditLedger.size,
+      headHash: engine.auditLedger.currentHeadHash,
+      chainIntegrity,
+      article12FieldMapping: ARTICLE12_FIELD_MAPPING,
     });
   });
 

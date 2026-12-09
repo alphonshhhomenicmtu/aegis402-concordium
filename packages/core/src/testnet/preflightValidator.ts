@@ -28,6 +28,7 @@ import {
 import {
   buildCis8004RegisterParameterJson,
   CIS8004_REGISTER_RECEIVE_NAME,
+  DEFAULT_PUBLIC_AGENT_CARD_URI,
   serializeCis8004RegisterParameter,
 } from "../registry/cis8004Register.js";
 import { cis8004TestnetSchemaBytes } from "../registry/cis8004TestnetSchema.js";
@@ -464,7 +465,7 @@ export async function runOfflineTestnetPreflight(opts?: {
   }
 
   // Stage 1: Offline CIS-8004 <12802,0> Contract Update transaction build & wallet signing
-  const agentCardUri = "https://aegis402.concordium.dev/.well-known/agent-card.json";
+  const agentCardUri = DEFAULT_PUBLIC_AGENT_CARD_URI;
   const tokenAddress = "JyP9AEGIS402PreflightBadge";
   const cardObj = {
     name: "Aegis402 Preflight Verified Agent",

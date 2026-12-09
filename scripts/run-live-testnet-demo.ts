@@ -63,6 +63,7 @@ import {
   contractNameFromInstanceInit,
   createEvmAgentIdentity,
   createMatchedTrustedAgentScenario,
+  DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE,
   embeddedSchemaBytes,
   liveDemoBroadcastPlan,
   makeTestnetFixtureAddress,
@@ -191,9 +192,10 @@ async function main() {
 
   if (cli.dryRun) {
     console.log("\n[--dry-run] Validating offline x402 + ZKP + live Testnet read-only pipeline...");
-    const liveBadge = await registryClient.verifyAgentBadge({
-      tokenAddress: "JyP9YMpZiLonUUpnUG9Xc",
+    const liveBadge = await registryClient.discoverLiveValidBadge({
       network: "testnet",
+      preferredTokenAddresses: [DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE],
+      requireCis8: true,
     });
     const scenario = await createMatchedTrustedAgentScenario("evm");
     const dryEngine = new Aegis402FirewallEngine({
@@ -249,7 +251,7 @@ async function main() {
       `Register schema OK: ${CIS8004_REGISTER_RECEIVE_NAME} ${dryRegisterHex.length / 2} bytes, not broadcast. Agent URI ${agentUri}`,
     );
     console.log(
-      `Dry-run Result: HTTP ${decision.httpStatus} (${decision.reasonCode}) | Live #1517 valid=${liveBadge.badgeValid} | plan=${broadcastPlan}`,
+      `Dry-run Result: HTTP ${decision.httpStatus} (${decision.reasonCode}) | Live sample #${liveBadge.tokenId ?? "?"} (${liveBadge.tokenAddress}) valid=${liveBadge.badgeValid} | plan=${broadcastPlan}`,
     );
     return;
   }

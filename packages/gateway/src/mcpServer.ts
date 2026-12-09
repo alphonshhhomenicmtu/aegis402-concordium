@@ -4,8 +4,10 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import {
   Aegis402FirewallEngine,
+  ARTICLE12_FIELD_MAPPING,
   ConcordiumChainClient,
   ConcordiumRegistryClient,
+  DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE,
   REQUEST_INTENT_MAX_LIFETIME_SECONDS,
   buildRequestIntentMessage,
   buildRequestIntentMessageHex,
@@ -37,7 +39,10 @@ export function createAegisMcpServer(opts?: {
     "verify_counterparty_badge",
     "Verify a CIS-8004 Verified by Concordium badge on Testnet/Mainnet including on-chain status, Agent Card SHA-256 hash match, and optional CIS-8 external EVM/Solana key binding.",
     {
-      tokenAddress: z.string().min(4).describe("Base58 CIS-2 badge address, e.g. JyP9YMpZiLonUUpnUG9Xc"),
+      tokenAddress: z
+        .string()
+        .min(4)
+        .describe(`Base58 CIS-2 badge address, e.g. ${DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE}`),
       network: z.enum(["testnet", "mainnet", "devnet"]).optional().default("testnet"),
       expectedNamespace: z.string().optional().describe("Optional CIS-8 CAIP-2 namespace e.g. eip155:1 or solana:mainnet"),
       expectedPublicKeyHex: z.string().optional().describe("Optional hex external public key without 0x prefix"),
@@ -180,6 +185,22 @@ export function createAegisMcpServer(opts?: {
     "Export the EU AI Act Article 12 SHA-256 sealed compliance audit ledger.",
     {},
     async () => okJson(engine.auditLedger.exportBundleJson()),
+  );
+
+  server.tool(
+    "verify_article12_audit_chain",
+    "Cryptographically verify sequence continuity, prevHash links, and SHA-256 digests across the EU AI Act Article 12 audit ledger.",
+    {},
+    async () => {
+      const chainIntegrity = engine.auditLedger.verifyChain();
+      return okJson({
+        ok: chainIntegrity.valid,
+        totalRecords: engine.auditLedger.size,
+        headHash: engine.auditLedger.currentHeadHash,
+        chainIntegrity,
+        article12FieldMapping: ARTICLE12_FIELD_MAPPING,
+      });
+    },
   );
 
   void ConcordiumRegistryClient;

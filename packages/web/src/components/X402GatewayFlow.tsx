@@ -1,4 +1,5 @@
-import { CheckCircle2, Lock, Send } from "lucide-react";
+import { CheckCircle2, ExternalLink, Lock, Send } from "lucide-react";
+import { CCDEXPLORER_CIS8_URL, CCDEXPLORER_CIS8004_URL } from "../demoFallback";
 
 interface GatewayCallResponse {
   ok: boolean;
@@ -50,6 +51,20 @@ const FACILITATOR_RULES = [
   "9. Payload Safety",
 ];
 
+function formatSettlementAmount(amountAtomic?: string, asset?: string): string {
+  const sym = (asset ?? "CCD").toUpperCase();
+  const raw = amountAtomic ?? "100000";
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    return `${raw} atomic ${sym}`;
+  }
+  const human = (parsed / 1_000_000).toFixed(2);
+  if (sym === "CCD") {
+    return `${raw} microCCD (${human} CCD)`;
+  }
+  return `${raw} atomic (${human} ${sym})`;
+}
+
 export function X402GatewayFlow({
   tokenAddress,
   chain,
@@ -61,6 +76,7 @@ export function X402GatewayFlow({
   lastResponse,
 }: Props) {
   const passedAllRules = Boolean(lastResponse?.ok && lastResponse?.payment);
+  const isLiveBft = lastResponse?.payment?.mode === "live-testnet-bft";
 
   return (
     <section className="card">
@@ -122,7 +138,10 @@ export function X402GatewayFlow({
         <div className="rule-grid">
           {FACILITATOR_RULES.map((rule) => (
             <div key={rule} className={`rule-item ${passedAllRules ? "pass" : ""}`}>
-              <CheckCircle2 size={12} style={{ color: passedAllRules ? "#22c55e" : "#64748b", flexShrink: 0 }} />
+              <CheckCircle2
+                size={12}
+                style={{ color: passedAllRules ? "#22c55e" : "#64748b", flexShrink: 0 }}
+              />
               <span>{rule}</span>
             </div>
           ))}
@@ -167,11 +186,7 @@ export function X402GatewayFlow({
             <div className="kv-list" style={{ marginBottom: 12 }}>
               <div className="kv-row">
                 <span className="kv-label">Settlement Mode</span>
-                <span
-                  className={`pill ${
-                    lastResponse.payment.mode === "live-testnet-bft" ? "pill-live" : "pill-sim"
-                  }`}
-                >
+                <span className={`pill ${isLiveBft ? "pill-live" : "pill-sim"}`}>
                   {lastResponse.payment.mode ?? "facilitator-verified-simulated"}
                 </span>
               </div>
@@ -182,22 +197,54 @@ export function X402GatewayFlow({
               <div className="kv-row">
                 <span className="kv-label">Amount Settled</span>
                 <span className="mono">
-                  {lastResponse.payment.amountAtomic ?? "10000"} microCCD (0.01 CCD)
+                  {formatSettlementAmount(
+                    lastResponse.payment.amountAtomic,
+                    lastResponse.payment.asset,
+                  )}
                 </span>
               </div>
-              {lastResponse.payment.explorerUrl && (
-                <div className="kv-row">
-                  <span className="kv-label">CCDExplorer Proof</span>
+              <div className="kv-row">
+                <span className="kv-label">
+                  {isLiveBft ? "CCDExplorer Proof" : "Simulated Tx Digest"}
+                </span>
+                {isLiveBft && lastResponse.payment.explorerUrl ? (
                   <a
                     href={lastResponse.payment.explorerUrl}
                     target="_blank"
                     rel="noreferrer"
                     style={{ color: "var(--accent)", fontSize: 12 }}
                   >
-                    {lastResponse.payment.transactionHash?.slice(0, 18)}...
+                    {lastResponse.payment.transactionHash?.slice(0, 18)}...{" "}
+                    <ExternalLink size={11} style={{ verticalAlign: "middle" }} />
                   </a>
-                </div>
-              )}
+                ) : (
+                  <span className="mono" style={{ color: "var(--warn)" }}>
+                    {lastResponse.payment.transactionHash?.slice(0, 18) ?? "none"}... (offline — not
+                    broadcast)
+                  </span>
+                )}
+              </div>
+              <div className="kv-row">
+                <span className="kv-label">Live Testnet Contracts</span>
+                <span className="mono" style={{ display: "inline-flex", gap: 10, flexWrap: "wrap" }}>
+                  <a
+                    href={CCDEXPLORER_CIS8004_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    CIS-8004 &lt;12802,0&gt;
+                  </a>
+                  <a
+                    href={CCDEXPLORER_CIS8_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: "var(--teal)" }}
+                  >
+                    CIS-8 &lt;12801,0&gt;
+                  </a>
+                </span>
+              </div>
             </div>
           )}
           <div className="code-block">{JSON.stringify(lastResponse, null, 2)}</div>

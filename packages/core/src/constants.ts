@@ -56,6 +56,19 @@ export const HOSTED_REGISTRY_MCP_URL = "https://agent-registry-mcp.concordium.co
 export const HOSTED_REGISTRY_REST_URL = "https://agent-registry-mcp.concordium.com";
 export const HOSTED_REGISTRY_INDEXER_URL = "https://agent-registry-indexer.concordium.com";
 
+/**
+ * Public Concordium Testnet CIS-8004 registry sample badge (#2042, CIS-8 eip155:84532 bound)
+ * used for read-only live verification checks. This token is owned by a public Testnet
+ * participant and is NOT an Aegis402-controlled registration.
+ */
+export const DEFAULT_PUBLIC_TESTNET_SAMPLE_BADGE = "JyP9Yc4Kb442egVza5atw";
+
+/** Official CCDExplorer URLs for live Concordium Testnet registry contracts (HTTP 200). */
+export const CONCORDIUM_TESTNET_EXPLORER_CONTRACTS = {
+  cis8004: "https://ccdexplorer.io/testnet/contract/12802/0",
+  cis8: "https://ccdexplorer.io/testnet/contract/12801/0",
+} as const;
+
 export const CONCORDIUM_BADGE_EXTENSION_URI =
   "https://docs.concordium.com/a2a-extensions/concordium-badge/v1";
 export const ERC8004_REGISTRATION_TYPE =
